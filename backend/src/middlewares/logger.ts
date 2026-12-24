@@ -15,12 +15,15 @@ const requestFilter: RequestFilter = (req, propName) => {
 // Without query, headers and body so that secrets never reach the files.
 const requestWhitelist = ['url', 'method', 'httpVersion', 'originalUrl'];
 
+// The message is fixed on purpose: express-winston re-interprets a function
+// result containing {{ }} as a template, and a user-controlled path must
+// never be evaluated as one. Method and path stay in the filtered metadata.
 export const requestLogger = expressLogger({
   transports: [new winston.transports.File({ filename: 'request.log' })],
   format: winston.format.json(),
   requestWhitelist,
   requestFilter,
-  msg: (req) => `HTTP ${req.method} ${pathOf(req.originalUrl ?? req.url)}`,
+  msg: 'HTTP request',
 });
 
 // Only the status category of the central handler and the filtered request are
