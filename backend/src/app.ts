@@ -4,7 +4,9 @@ import cors from 'cors';
 import mongoose from 'mongoose';
 import config from './config';
 import * as products from './adapters/products';
+import orderController from './controllers/orders';
 import productControllers from './controllers/products';
+import orderRoutes from './routes/orders';
 import productRoutes from './routes/products';
 
 const app = express();
@@ -13,6 +15,7 @@ app.use(cors({ origin: config.originAllow }));
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 app.use('/product', productRoutes(productControllers(products)));
+app.use('/order', orderRoutes(orderController(products.findPrices)));
 
 mongoose.connect(config.dbAddress)
   .then(() => {
