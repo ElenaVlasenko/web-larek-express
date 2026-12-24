@@ -1,4 +1,5 @@
 import type { ErrorRequestHandler } from 'express';
+import { isCelebrateError } from 'celebrate';
 import { Error as MongooseError, mongo } from 'mongoose';
 import BadRequestError from '../errors/bad-request';
 import ConflictError from '../errors/conflict';
@@ -9,6 +10,11 @@ const toHttpError = (error: unknown) => {
   if (error instanceof BadRequestError || error instanceof NotFoundError
     || error instanceof ConflictError || error instanceof InternalServerError) {
     return error;
+  }
+
+  if (isCelebrateError(error)) {
+    const detail = error.details.values().next().value;
+    return new BadRequestError(detail?.details[0]?.message ?? 'Некорректный запрос', { cause: error });
   }
 
   if (error instanceof SyntaxError && 'type' in error && error.type === 'entity.parse.failed') {
