@@ -6,7 +6,7 @@ import ConflictError from '../errors/conflict';
 import InternalServerError from '../errors/internal-server';
 import NotFoundError from '../errors/not-found';
 
-const toHttpError = (error: unknown) => {
+export const toHttpError = (error: unknown) => {
   if (error instanceof BadRequestError || error instanceof NotFoundError
     || error instanceof ConflictError || error instanceof InternalServerError) {
     return error;
