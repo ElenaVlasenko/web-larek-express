@@ -1,11 +1,11 @@
 import { RequestHandler } from 'express';
 import {
-  createProduct, listProducts, Product, ProductInput,
+  createProduct, listProducts, ListProducts, CreateProduct,
 } from '../use-cases/products';
 
 type ProductAccess = {
-  list: () => Promise<Product[]>;
-  create: (input: ProductInput) => Promise<Product>;
+  list: ListProducts;
+  create: CreateProduct;
 };
 
 const productControllers = (access: ProductAccess) => {

@@ -19,6 +19,6 @@ export const list = async (): Promise<Product[]> => {
 };
 
 export const create = async (input: ProductInput): Promise<Product> => {
-  const document = await ProductModel.create(input);
+  const document = await new ProductModel(input).save();
   return toProduct(document);
 };
