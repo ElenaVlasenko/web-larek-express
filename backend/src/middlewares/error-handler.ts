@@ -21,6 +21,11 @@ const toHttpError = (error: unknown) => {
     return new BadRequestError('Некорректный JSON', { cause: error });
   }
 
+  if (error instanceof Error && 'type' in error && error.type === 'charset.unsupported'
+    && 'status' in error && error.status === 415) {
+    return new BadRequestError('Неподдерживаемая кодировка JSON', { cause: error });
+  }
+
   if (error instanceof MongooseError.ValidationError) {
     return new BadRequestError('Некорректные данные товара', { cause: error });
   }
