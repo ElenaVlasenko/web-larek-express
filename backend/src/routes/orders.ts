@@ -1,8 +1,9 @@
 import { Router, RequestHandler } from 'express';
+import { validateOrder } from '../middlewares/validation';
 
 const orderRoutes = (create: RequestHandler) => {
   const router = Router();
-  router.post('/', create);
+  router.post('/', validateOrder, create);
   return router;
 };
 
