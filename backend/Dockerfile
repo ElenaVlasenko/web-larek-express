@@ -1,4 +1,4 @@
-FROM node:22.23.5-alpine
+FROM node:26.9.0-alpine
 RUN mkdir /app
 WORKDIR /app
 COPY package*.json ./
