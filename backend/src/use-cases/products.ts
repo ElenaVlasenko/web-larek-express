@@ -8,8 +8,8 @@ export type ProductInput = {
 
 export type Product = ProductInput & { _id: string; price: number | null };
 
-type ListProducts = () => Promise<Product[]>;
-type CreateProduct = (input: ProductInput) => Promise<Product>;
+export type ListProducts = () => Promise<Product[]>;
+export type CreateProduct = (input: ProductInput) => Promise<Product>;
 
 export const listProducts = async (list: ListProducts) => {
   const items = await list();
