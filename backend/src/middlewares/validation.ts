@@ -16,7 +16,7 @@ export const validateProduct = celebrate({
     }).required(),
     category: Joi.string().required(),
     description: Joi.string().allow(''),
-    price: Joi.number().allow(null),
+    price: Joi.number().min(0).allow(null),
   }).required(),
 }, options);
 

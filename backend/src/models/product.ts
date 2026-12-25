@@ -31,7 +31,12 @@ const productSchema = new Schema({
     cast: [strictString, 'Описание должно быть строкой'],
     validate: { validator: (value: unknown) => value !== null, message: 'Описание должно быть строкой' },
   },
-  price: { type: Number, default: null, cast: [strictNumber, 'Цена должна быть числом или null'] },
+  price: {
+    type: Number,
+    default: null,
+    min: [0, 'Цена не может быть отрицательной'],
+    cast: [strictNumber, 'Цена должна быть числом или null'],
+  },
 });
 
 export default model('product', productSchema);
