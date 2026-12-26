@@ -190,3 +190,28 @@ for (const side of ['source', 'target']) {
     if (side === 'source') assert.deepEqual(await fs.readdir('public/images'), []);
   }));
 }
+
+test('rejected repeat PATCH keeps the published bytes readable', () => withUpload(async ({
+  images, fileName, body, source,
+}) => {
+  const id = 'a'.repeat(24);
+  const created = await createProduct(async () => ({ ...body, _id: id }), images.move, body);
+  assert.equal(created.status, 'saved');
+  const bytes = Buffer.from('abc');
+  assert.deepEqual(await images.read(fileName), bytes);
+
+  const repeat = async () => {
+    const [patch, during] = await Promise.all([
+      updateProduct(assert.fail, images.move, id, { image: body.image }),
+      images.read(fileName),
+    ]);
+    assert.equal(patch.status, 'invalidImage');
+    assert.deepEqual(during, bytes);
+    assert.deepEqual(await images.read(fileName), bytes);
+  };
+  await repeat();
+  // Even a new temporary file with the same name must not hide the occupied URL.
+  await fs.writeFile(source, 'other');
+  await repeat();
+  assert.equal(await fs.readFile(source, 'utf8'), 'other');
+}));

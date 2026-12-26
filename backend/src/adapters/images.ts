@@ -108,6 +108,7 @@ const transferFile = async (
   temporary: FileHandle,
   source: string,
   image: ImageFile,
+  unpublished: Set<string>,
 ) => {
   let installed: Stats | undefined;
   try {
@@ -118,6 +119,9 @@ const transferFile = async (
         // Only a complete, verified file can acquire the final name.
         try {
           await link(slot, target);
+          // Until this point the staging link keeps nlink above one, so reads
+          // cannot see the new copy. An occupied target never reaches this line.
+          unpublished.add(target);
           installed = stats;
         } catch (error: unknown) {
           if (!hasCode(error, 'EEXIST')) throw error;
@@ -148,6 +152,8 @@ const productImages = async (
   busy: Set<string>,
 ) => {
   const directory = await openDirectory(await open('.', 'r'), ['public', ...publicPath.split('/')]);
+  // A busy temporary name may refer to a public image that must stay readable.
+  const unpublished = new Set<string>();
   const prefix = `/${publicPath}/`;
   const nameOf = (url: string) => {
     const name = url.slice(prefix.length);
@@ -155,34 +161,39 @@ const productImages = async (
   };
   const read = async (url: string) => {
     const name = nameOf(url);
-    if (!name || busy.has(name)) return null;
-    const image = await readRegularFile(path.join(anchor(directory), name));
-    return busy.has(name) ? null : image?.bytes ?? null;
+    if (!name) return null;
+    const target = path.join(anchor(directory), name);
+    if (unpublished.has(target)) return null;
+    const image = await readRegularFile(target);
+    return unpublished.has(target) ? null : image?.bytes ?? null;
   };
   const move: MoveImage = async (url) => {
     const name = nameOf(url);
     if (!name || busy.has(name)) return null;
+    const target = path.join(anchor(directory), name);
+    const release = () => {
+      busy.delete(name);
+      unpublished.delete(target);
+    };
     busy.add(name);
     let pending = false;
     try {
       const source = path.join(anchor(temporary), name);
-      const target = path.join(anchor(directory), name);
       const image = await readRegularFile(source);
       if (!image) return null;
-      const expected = await transferFile(directory, target, temporary, source, image);
+      const expected = await transferFile(directory, target, temporary, source, image, unpublished);
       if (!expected) return null;
       pending = true;
-      const publish = () => { busy.delete(name); };
       const rollback = async () => {
         try {
           await removeOwned(directory, target, expected);
         } finally {
-          busy.delete(name);
+          release();
         }
       };
-      return { publish, rollback };
+      return { publish: release, rollback };
     } finally {
-      if (!pending) busy.delete(name);
+      if (!pending) release();
     }
   };
   return { move, read, close: () => directory.close() };
