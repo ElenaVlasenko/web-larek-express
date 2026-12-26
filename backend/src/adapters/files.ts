@@ -31,9 +31,9 @@ const resolveExisting = (directory: string): string => {
   }
 };
 
-export const assertPrivateDirectory = (directory: string, staticRoots: string[]): void => {
+export const assertPrivateDirectory = (directory: string, roots: string[]): void => {
   const target = resolveExisting(directory);
-  staticRoots.forEach((root) => {
+  roots.forEach((root) => {
     const relative = path.relative(resolveExisting(root), target);
     if (!relative || (!relative.startsWith(`..${path.sep}`) && relative !== '..'
       && !path.isAbsolute(relative))) {
@@ -44,10 +44,10 @@ export const assertPrivateDirectory = (directory: string, staticRoots: string[])
 
 type Store = (bytes: Uint8Array, extension: string) => Promise<string>;
 
-const fileStore = (directory: string, staticRoots: string[] = []): Store => async (bytes, extension) => {
-  assertPrivateDirectory(directory, staticRoots);
+const fileStore = (directory: string, roots: string[] = []): Store => async (bytes, extension) => {
+  assertPrivateDirectory(directory, roots);
   await mkdir(directory, { recursive: true });
-  assertPrivateDirectory(directory, staticRoots);
+  assertPrivateDirectory(directory, roots);
   const name = `${randomUUID()}${extension}`;
   const target = path.join(directory, name);
   const file = await open(target, 'wx');
