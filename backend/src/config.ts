@@ -1,4 +1,5 @@
 import dotenv from 'dotenv';
+import { validate as validateCronExpression } from 'node-cron';
 
 dotenv.config();
 
@@ -18,16 +19,23 @@ if (jwtAccessSecret === jwtRefreshSecret) {
   process.exit(1);
 }
 
-const lifetimeSeconds = (value: string): number => {
+const durationSeconds = (name: string, value: string): number => {
   const match = /^(\d+)([smhd])$/.exec(value);
   const units: Record<string, number> = {
     s: 1, m: 60, h: 3600, d: 86400,
   };
   const seconds = match && Number(match[1]) * units[match[2]];
   if (!seconds || !Number.isSafeInteger(seconds * 1000)) {
-    throw new Error('Укажите положительный срок действия JWT в s, m, h или d');
+    throw new Error(`Укажите положительное значение ${name} в s, m, h или d`);
   }
   return seconds;
+};
+
+const cleanupSchedule = (value: string): string => {
+  if (!validateCronExpression(value)) {
+    throw new Error('UPLOAD_CLEANUP_SCHEDULE должен быть корректным выражением cron из 5 или 6 полей');
+  }
+  return value;
 };
 
 const uploadSize = (value: string): number => {
@@ -51,13 +59,15 @@ const config = {
   uploadPathTemp: process.env.UPLOAD_PATH_TEMP ?? 'temp',
   uploadPath: uploadPublicPath(process.env.UPLOAD_PATH ?? 'images'),
   uploadSizeLimit: uploadSize(process.env.UPLOAD_SIZE_LIMIT ?? '5MB'),
+  uploadCleanupSchedule: cleanupSchedule(process.env.UPLOAD_CLEANUP_SCHEDULE ?? '0 * * * *'),
+  uploadCleanupMaxAge: durationSeconds('UPLOAD_CLEANUP_MAX_AGE', process.env.UPLOAD_CLEANUP_MAX_AGE ?? '1d'),
   port: Number(process.env.PORT ?? 3000),
   dbAddress: process.env.DB_ADDRESS ?? 'mongodb://127.0.0.1:27017/weblarek',
   originAllow: process.env.ORIGIN_ALLOW ?? 'http://localhost:5173',
   jwtAccessSecret,
   jwtRefreshSecret,
-  authAccessTokenExpiry: lifetimeSeconds(process.env.AUTH_ACCESS_TOKEN_EXPIRY ?? '10m'),
-  authRefreshTokenExpiry: lifetimeSeconds(process.env.AUTH_REFRESH_TOKEN_EXPIRY ?? '7d'),
+  authAccessTokenExpiry: durationSeconds('AUTH_ACCESS_TOKEN_EXPIRY', process.env.AUTH_ACCESS_TOKEN_EXPIRY ?? '10m'),
+  authRefreshTokenExpiry: durationSeconds('AUTH_REFRESH_TOKEN_EXPIRY', process.env.AUTH_REFRESH_TOKEN_EXPIRY ?? '7d'),
 };
 
 export default config;

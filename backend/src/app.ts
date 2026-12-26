@@ -3,7 +3,8 @@ import express from 'express';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import mongoose from 'mongoose';
-import fileStore, { assertPrivateDirectory } from './adapters/files';
+import fileStore, { assertPrivateDirectory, listTempFiles, removeTempFile } from './adapters/files';
+import cronScheduler from './adapters/scheduler';
 import uploadController from './controllers/upload';
 import uploadRoutes from './routes/upload';
 import config from './config';
@@ -24,12 +25,22 @@ import errorHandler from './middlewares/error-handler';
 import { errorLogger, requestLogger } from './middlewares/logger';
 import orderRoutes from './routes/orders';
 import productRoutes from './routes/products';
+import { removeStaleUploads } from './use-cases/cleanup';
 
 const staticRoots = ['src', 'dist'].map((directory) => path.resolve(__dirname, '..', directory, 'public'));
 const temporaryDirectory = path.resolve(config.uploadPathTemp);
 assertPrivateDirectory(temporaryDirectory, staticRoots);
 
 const uploadStore = fileStore(temporaryDirectory, staticRoots);
+const runCleanup = (): Promise<void> => removeStaleUploads({
+  list: () => listTempFiles(temporaryDirectory),
+  remove: (name: string) => removeTempFile(temporaryDirectory, name),
+}, Date.now(), config.uploadCleanupMaxAge).then((report) => {
+  if (report.failed.length > 0) {
+    console.error(`Не удалось удалить временные файлы: ${report.failed.length}`);
+  }
+});
+cronScheduler(config.uploadCleanupSchedule, runCleanup);
 const app = express();
 const access = tokenAdapter('access', config.jwtAccessSecret, config.authAccessTokenExpiry);
 const refresh = tokenAdapter('refresh', config.jwtRefreshSecret, config.authRefreshTokenExpiry);

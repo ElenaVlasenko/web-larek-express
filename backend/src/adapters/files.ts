@@ -1,7 +1,14 @@
 import { randomUUID } from 'crypto';
 import { lstatSync, realpathSync } from 'fs';
-import { mkdir, open, unlink } from 'fs/promises';
+import {
+  lstat, mkdir, open, readdir, unlink,
+} from 'fs/promises';
 import path from 'path';
+import type { TempFile } from '../use-cases/cleanup';
+
+const isMissingError = (error: unknown): boolean => (
+  typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT'
+);
 
 // Resolve symlinks even when the final directory has not been created yet.
 const resolveExisting = (directory: string): string => {
@@ -60,6 +67,35 @@ const fileStore = (directory: string, roots: string[] = []): Store => async (byt
     throw error;
   }
   return name;
+};
+
+// Symlinks are never followed or removed: a changedAt value always describes
+// the entry inside the temporary directory itself, so cleanup cannot reach
+// files outside it even when a link points to the public catalog.
+// Birthtime guards a file that was just created but has an externally reset
+// modification time: such a file is still fresh or being written.
+export const listTempFiles = async (directory: string): Promise<TempFile[]> => {
+  const names = await readdir(directory);
+  const entries = await Promise.all(names.map(async (name): Promise<TempFile | null> => {
+    try {
+      const stats = await lstat(path.join(directory, name));
+      return stats.isFile()
+        ? { name, changedAt: Math.max(stats.birthtimeMs, stats.mtimeMs) }
+        : null;
+    } catch (error: unknown) {
+      if (!isMissingError(error)) throw error;
+      return null;
+    }
+  }));
+  return entries.filter((entry): entry is TempFile => entry !== null);
+};
+
+export const removeTempFile = async (directory: string, name: string): Promise<void> => {
+  try {
+    await unlink(path.join(directory, name));
+  } catch (error: unknown) {
+    if (!isMissingError(error)) throw error;
+  }
 };
 
 export default fileStore;
