@@ -56,7 +56,7 @@ export default function AdminEditProduct() {
 			...values,
 			category: selectedCategory?.title as  keyof typeof CATEGORY_CLASSES,
 			image: selectedFile ? selectedFile : undefined,
-			price: values.price ? values.price : null,
+			price: values.price === '' || values.price === null ? null : Number(values.price),
 		};
 		
 		editId && updateProduct({data: dataProduct, id: editId}).unwrap().then(() => navigateAdminList()).catch((error) => toast.error(error.message));
@@ -76,7 +76,7 @@ export default function AdminEditProduct() {
 			<Input value={values.title || ""} onChange={handleChange} name='title' type="text" placeholder="Придумайте название" label='Название' required error={errors.title} />
 			<Select options={CATEGORY_TYPES} selected={selectedCategory} placeholder='Выберите категорию' onChange={setSelectedCategory} />
 			<Input value={values.description || ""} onChange={handleChange} component='textarea' name='description' placeholder="Введите описание" label='Описание' required error={errors.description} />
-			<Input value={values.price || ""} extraClassLabel={styles.label__price} onChange={handleChange} type='number' name='price' placeholder="Введите стоимость" label='Стоимость (в синапсах)' error={errors.description} />
+			<Input value={values.price ?? ""} extraClassLabel={styles.label__price} onChange={handleChange} type='number' name='price' placeholder="Введите стоимость" label='Стоимость (в синапсах)' error={errors.description} />
 			<FileInput onChange={handleFileChange} extraClass={styles.admin__file} inputRef={fileRef} label='Заменить изображение' accept='image/*,.png,.jpeg,.jpg,.svg' fileName={currentProduct?.image.originalName} />
 			<div className={styles.admin__buttons}>
 				<Button type="submit" disabled={!isValidForm}>Сохранить</Button>
