@@ -15,6 +15,7 @@ import {
 } from './adapters/users';
 import authControllers from './controllers/auth';
 import UserModel from './models/user';
+import ProductModel from './models/product';
 import authRoutes from './routes/auth';
 import * as products from './adapters/products';
 import orderController from './controllers/orders';
@@ -28,6 +29,7 @@ import productRoutes from './routes/products';
 import { removeStaleUploads } from './use-cases/cleanup';
 
 const staticRoots = ['src', 'dist'].map((directory) => path.resolve(__dirname, '..', directory, 'public'));
+staticRoots.push(path.resolve('public'));
 const temporaryDirectory = path.resolve(config.uploadPathTemp);
 assertPrivateDirectory(temporaryDirectory, staticRoots);
 
@@ -53,9 +55,10 @@ const auth = authControllers({
 }, config.authRefreshTokenExpiry, findUser);
 
 mongoose.connect(config.dbAddress)
-  .then(() => UserModel.init())
+  .then(() => Promise.all([UserModel.init(), ProductModel.init()]))
   .then(() => tempDirectoryAccess(temporaryDirectory, staticRoots))
-  .then((tempAccess) => {
+  .then(async (tempAccess) => {
+    const images = await tempAccess.images(config.uploadPath);
     // One pinned access serves both upload storage and cleanup, so the two
     // always operate on the same authorized directory inode.
     app.use(requestLogger);
@@ -67,13 +70,22 @@ mongoose.connect(config.dbAddress)
     ));
     app.use(express.json());
     app.use(cookieParser());
+    app.get(`/${config.uploadPath}/:name`, async (req, res, next) => {
+      try {
+        const bytes = await images.read(req.path);
+        if (!bytes) return next();
+        return res.type(path.extname(req.path)).send(bytes);
+      } catch (error: unknown) {
+        return next(error);
+      }
+    });
     app.use(express.static(path.join(__dirname, 'public')));
     app.use('/auth', authRoutes(auth, {
       access: authenticateAccess(access.verify),
       refresh: authenticateRefresh(refresh.verify, 'refresh'),
       logout: authenticateRefresh(refresh.verify, 'logout'),
     }));
-    app.use('/product', productRoutes(productControllers(products)));
+    app.use('/product', productRoutes(productControllers({ ...products, move: images.move })));
     app.use('/order', orderRoutes(orderController(products.findPrices)));
     app.use((_req, _res, next) => next(new NotFoundError()));
     app.use(errorLogger);

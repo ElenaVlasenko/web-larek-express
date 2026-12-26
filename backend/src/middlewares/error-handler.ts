@@ -19,6 +19,10 @@ export const toHttpError = (error: unknown) => {
     return new BadRequestError('Некорректный файл', { cause: error });
   }
 
+  if (error instanceof URIError && 'status' in error && error.status === 400) {
+    return new BadRequestError('Некорректный путь', { cause: error });
+  }
+
   if (isCelebrateError(error)) {
     return new BadRequestError('Некорректный запрос', { cause: error });
   }

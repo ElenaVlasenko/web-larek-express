@@ -37,7 +37,23 @@ const freePort = () => new Promise((resolve, reject) => {
       const child = spawn(process.execPath, [appPath], { cwd: root, env: { ...env, UPLOAD_PATH: bad }, stdio: 'ignore' });
       assert.notEqual(await waitExit(child), 0);
     }
-    app = spawn(process.execPath, [appPath], { cwd: root, env, stdio: 'ignore' });
+    // Inject a failed public write after a partial write in this child only.
+    const fault = path.join(root, 'fault.cjs');
+    await fs.writeFile(fault, `
+      const fs = require('fs/promises');
+      const open = fs.open;
+      fs.open = async (...args) => {
+        const handle = await open(...args);
+        if (args[1] === 'wx' && require('fs').existsSync('fail-write')) {
+          handle.writeFile = async () => {
+            await handle.write('partial');
+            throw new Error('injected-public-write');
+          };
+        }
+        return handle;
+      };
+    `);
+    app = spawn(process.execPath, ['--require', fault, appPath], { cwd: root, env, stdio: 'ignore' });
     const base = `http://127.0.0.1:${port}`; const get = (url, opts) => fetch(base + url, opts);
     let ready = false;
     for (let i = 0; i < 150; i += 1) {
@@ -46,12 +62,6 @@ const freePort = () => new Promise((resolve, reject) => {
     }
     assert(ready, 'compiled app failed to start');
     const json = body => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    const productResponse = await get('/product', json({ title: 'Test product', category: 'test', price: 42, image: { fileName: '/images/Shell.png', originalName: 'Shell.png' } }));
-    assert.equal(productResponse.status, 201); const product = await productResponse.json();
-    const catalog = await (await get('/product')).json(); assert.equal(catalog.total, 1); assert.equal(catalog.items[0]._id, product._id);
-    const order = await get('/order', json({ payment: 'card', email: 'test@example.com', phone: '1', address: 'test', total: 42, items: [product._id] }));
-    assert.equal(order.status, 200); assert.equal((await order.json()).total, 42);
-    assert.equal((await get('/images/Shell.png')).status, 200);
     const password = crypto.randomBytes(16).toString('hex');
     const registration = await get('/auth/register', json({ email: `${crypto.randomBytes(8).toString('hex')}@example.com`, password }));
     assert.equal(registration.status, 200); const { accessToken } = await registration.json(); assert(accessToken);
@@ -72,6 +82,106 @@ const freePort = () => new Promise((resolve, reject) => {
     const unicode = await post(form, authHeader); assert.equal(unicode.status, 200);
     const unicodeImage = await unicode.json(); assert.equal(unicodeImage.originalName, 'ёлка.png');
     assert.match(unicodeImage.fileName, /^\/assets\/[0-9a-f-]+\.png$/);
+    const productResponse = await get('/product', { ...json({ title: 'Test product', category: 'test', price: 42, image }), headers: { ...authHeader, 'Content-Type': 'application/json' } });
+    assert.equal(productResponse.status, 201); const product = await productResponse.json();
+    const catalog = await (await get('/product')).json(); assert.equal(catalog.total, 1); assert.equal(catalog.items[0]._id, product._id);
+    const order = await get('/order', json({ payment: 'card', email: 'test@example.com', phone: '1', address: 'test', total: 42, items: [product._id] }));
+    assert.equal(order.status, 200); assert.equal((await order.json()).total, 42);
+    assert.equal((await get('/images/Shell.png')).status, 200);
+    const productPath = '/product/' + product._id;
+    const write = async (url, body, status) => {
+      const result = await get(url, { ...json(body), method: url === '/product' ? 'POST' : 'PATCH',
+        headers: { ...authHeader, 'Content-Type': 'application/json' } });
+      assert.equal(result.status, status);
+      const data = await result.json();
+      if (status >= 400) {
+        assert.deepEqual(Object.keys(data), ['message']);
+        assert.equal(typeof data.message, 'string');
+        assert(!/injected-public-write|E11000|Mongo|Error|stack|cause|proc|ENOENT|validator/.test(data.message));
+      }
+      return data;
+    };
+    const checkBytes = async (url, bytes) => {
+      const result = await get(url);
+      assert.equal(result.status, 200);
+      assert.deepEqual(Buffer.from(await result.arrayBuffer()), bytes);
+    };
+    const publicFile = item => path.join(root, 'public', item.fileName);
+    const tempFile = item => path.join(root, 'files', path.basename(item.fileName));
+    const uploaded = async () => {
+      const result = await upload(5, true);
+      assert.equal(result.status, 200);
+      return result.json();
+    };
+    const current = async () => (await (await get('/product')).json()).items.find(p => p._id === product._id);
+    assert.deepEqual(product.image, image);
+    await assert.rejects(fs.stat(tempFile(image)), { code: 'ENOENT' });
+    await checkBytes(image.fileName, Buffer.alloc(8, 65));
+    const patch = { price: 0, description: 'description' };
+    assert.deepEqual(await write(productPath, patch, 200), { ...product, ...patch });
+    const updated = { ...product, ...patch, price: null, image: unicodeImage };
+    assert.deepEqual(await write(productPath, { price: null, image: unicodeImage }, 200), updated);
+    assert.deepEqual(await current(), updated);
+    await checkBytes(unicodeImage.fileName, Buffer.from('abc'));
+    const second = { title: 'AB', category: 'test', image: await uploaded() };
+    for (const changes of [{ title: 'a' }, { title: 'a'.repeat(31) }, { title: 22 },
+      { category: undefined }, { image: undefined }, { image: { fileName: image.fileName } },
+      { price: -1 }, { price: '1' }]) await write('/product', { ...second, ...changes }, 400);
+    const created = await write('/product', second, 201);
+    assert.equal(created.price, null);
+    assert.equal((await write('/product/' + created._id, { title: 'x'.repeat(30) }, 200)).title.length, 30);
+    await write('/product/invalid', patch, 400);
+    await write('/product/%FF', patch, 400);
+    for (const body of [{ price: -1 }, { price: '0' }, { title: 'x' }, { description: null },
+      { category: 1 }, { image }, { image: {} }, { _id: product._id }]) await write(productPath, body, 400);
+    for (const name of ['/assets/../files/test.png', '/images/Shell.png', '/assets/' + crypto.randomUUID() + '.png']) {
+      await write(productPath, { image: { ...image, fileName: name } }, 400);
+    }
+    const rejected = async (url, body, status) => {
+      const candidate = await uploaded();
+      await write(url, { ...body, image: candidate }, status);
+      await assert.rejects(fs.stat(publicFile(candidate)), { code: 'ENOENT' });
+      assert.deepEqual(await current(), updated);
+      await checkBytes(unicodeImage.fileName, Buffer.from('abc'));
+    };
+    await rejected('/product/' + crypto.randomBytes(12).toString('hex'), {}, 404);
+    await rejected('/product', { title: product.title, category: 'test' }, 409);
+    await rejected(productPath, { title: 'x'.repeat(30) }, 409);
+    const db = await require('mongoose').createConnection(env.DB_ADDRESS).asPromise();
+    try {
+      await db.db.command({ collMod: 'products', validator: { title: { $ne: 'reject' } } });
+      await rejected(productPath, { title: 'reject' }, 500);
+      await rejected('/product', { title: 'reject', category: 'test' }, 500);
+    } finally {
+      await db.close();
+    }
+    const failed = await uploaded();
+    const marker = path.join(root, 'fail-write');
+    await fs.writeFile(marker, '');
+    await write(productPath, { image: failed }, 500);
+    await fs.unlink(marker);
+    await assert.rejects(fs.stat(publicFile(failed)), { code: 'ENOENT' });
+    assert.deepEqual(await fs.readFile(tempFile(failed)), Buffer.alloc(5, 65));
+    assert.deepEqual(await current(), updated);
+    await checkBytes(unicodeImage.fileName, Buffer.from('abc'));
+    const occupied = await uploaded();
+    await fs.writeFile(publicFile(occupied), 'preserve');
+    await write(productPath, { image: occupied }, 400);
+    assert.equal(await fs.readFile(publicFile(occupied), 'utf8'), 'preserve');
+    assert.deepEqual(await current(), updated);
+    app.kill();
+    await waitExit(app);
+    execFileSync('npm', ['run', 'build'], { cwd: backend, stdio: 'pipe' });
+    app = spawn(process.execPath, [appPath], { cwd: root, env, stdio: 'ignore' });
+    for (let i = 0; i < 150; i += 1) {
+      if (await get('/product').then(res => res.ok).catch(() => false)) break;
+      await delay(100);
+    }
+    assert.deepEqual(await current(), updated);
+    await checkBytes(unicodeImage.fileName, Buffer.from('abc'));
+    await checkBytes(second.image.fileName, Buffer.alloc(5, 65));
+    await checkBytes('/images/Shell.png', await fs.readFile(path.join(backend, 'src/public/images/Shell.png')));
+    console.log('product create, partial updates, CDN, rollback, rebuild and restart passed');
     const before = await fs.readdir(env.UPLOAD_PATH_TEMP);
     for (const [body, headers, expected] of [
       [form, { ...authHeader, 'Content-Type': 'multipart/form-data' }, 400],
@@ -97,9 +207,10 @@ const freePort = () => new Promise((resolve, reject) => {
     await delay(300);
     for (const name of ['request.log', 'error.log']) {
       const raw = await fs.readFile(path.join(root, name), 'utf8');
-      for (const sensitive of [password, secret, refreshSecret, accessToken]) assert(!raw.includes(sensitive));
+      for (const sensitive of [password, secret, refreshSecret, accessToken, 'injected-public-write', 'E11000', env.DB_ADDRESS]) assert(!raw.includes(sensitive));
       const statuses = raw.trim().split('\n').map(JSON.parse).map(row => row.meta.res?.statusCode ?? row.meta.status);
-      for (const status of [400, 401, 404]) assert(statuses.includes(status));
+      for (const status of [400, 401, 404, 409, 500]) assert(statuses.includes(status));
+      if (name === 'error.log') assert(statuses.every(status => status >= 400));
       if (name === 'request.log') for (const status of [200, 201]) assert(statuses.includes(status));
     }
     console.log('compiled app, isolated MongoDB, paths, public routes and logs passed');
@@ -107,4 +218,4 @@ const freePort = () => new Promise((resolve, reject) => {
     if (app && app.exitCode === null) { app.kill(); await waitExit(app); }
     if (started) docker('rm', '-f', container); await fs.rm(root, { recursive: true, force: true });
   }
-})().catch(error => { console.error(error.message); process.exitCode = 1; });
+})().catch(error => { console.error(error.stack); process.exitCode = 1; });

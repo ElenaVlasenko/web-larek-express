@@ -1,6 +1,6 @@
 import ProductModel from '../models/product';
 import type { FindPrices } from '../use-cases/orders';
-import { Product, ProductInput } from '../use-cases/products';
+import { Product, ProductInput, UpdateProduct } from '../use-cases/products';
 
 const toProduct = (document: InstanceType<typeof ProductModel>): Product => ({
   _id: document._id.toString(),
@@ -27,4 +27,13 @@ export const create = async (input: ProductInput): Promise<Product> => {
 export const findPrices: FindPrices = async (ids) => {
   const documents = await ProductModel.find({ _id: { $in: ids } }).select('_id price');
   return documents.map((document) => ({ _id: document._id.toString(), price: document.price }));
+};
+
+export const update: UpdateProduct = async (id, changes) => {
+  const document = await ProductModel.findByIdAndUpdate(
+    id,
+    { $set: changes },
+    { runValidators: true, new: true },
+  );
+  return document && toProduct(document);
 };

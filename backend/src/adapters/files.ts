@@ -4,6 +4,7 @@ import {
   lstat, mkdir, open, readdir, unlink,
 } from 'fs/promises';
 import path from 'path';
+import productImages from './images';
 import type { ListTempFiles, RemoveTempFile, TempFile } from '../use-cases/cleanup';
 import type { Store } from '../use-cases/upload';
 
@@ -67,6 +68,7 @@ export type TempDirectoryAccess = {
   list: ListTempFiles;
   remove: RemoveTempFile;
   store: Store;
+  images: (publicPath: string) => ReturnType<typeof productImages>;
   close: () => Promise<void>;
 };
 
@@ -110,13 +112,13 @@ export const tempDirectoryAccess = async (
     await handle.close().catch(() => undefined);
     throw new Error('Открытый каталог не совпадает с разрешённым временным каталогом');
   }
-  // Names of store writes that are still running; cleanup leaves them alone
+  // Names of writes and moves that are still running; cleanup leaves them alone
   // for the whole write and drops the protection afterwards.
-  const writesInProgress = new Set<string>();
+  const busyFiles = new Set<string>();
   const list: ListTempFiles = async () => {
     const names = await readdir(anchor());
     const entries = await Promise.all(names.map(async (name): Promise<TempFile | null> => {
-      if (writesInProgress.has(name)) return null;
+      if (busyFiles.has(name)) return null;
       try {
         const stats = await lstat(path.join(anchor(), name));
         return stats.isFile()
@@ -130,7 +132,7 @@ export const tempDirectoryAccess = async (
     return entries.filter((entry): entry is TempFile => entry !== null);
   };
   const remove: RemoveTempFile = async (name) => {
-    if (writesInProgress.has(name)) throw new Error('Временный файл ещё записывается');
+    if (busyFiles.has(name)) throw new Error('Временный файл ещё записывается');
     try {
       await unlink(path.join(anchor(), name));
     } catch (error: unknown) {
@@ -139,7 +141,7 @@ export const tempDirectoryAccess = async (
   };
   const store: Store = async (bytes, extension) => {
     const name = `${randomUUID()}${extension}`;
-    writesInProgress.add(name);
+    busyFiles.add(name);
     try {
       const file = await open(path.join(anchor(), name), 'wx');
       try {
@@ -151,7 +153,7 @@ export const tempDirectoryAccess = async (
         throw error;
       }
     } finally {
-      writesInProgress.delete(name);
+      busyFiles.delete(name);
     }
     return name;
   };
@@ -159,6 +161,7 @@ export const tempDirectoryAccess = async (
     list,
     remove,
     store,
+    images: (publicPath) => productImages(publicPath, handle, busyFiles),
     close: () => handle.close(),
   };
 };
