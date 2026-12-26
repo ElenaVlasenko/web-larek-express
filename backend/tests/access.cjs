@@ -564,7 +564,12 @@ test('the compiled app admits five routes by access before data and files, with 
     app = null;
     const used = Object.values(tokens).filter((value) => typeof value === 'string' && value)
       .map((value) => value.replace(/^Bearer /, ''));
-    const secrets = [password, secret, refreshSecret, accessToken, refreshToken, address, '/proc/', ...used,
+    // Stored password hashes and logins must not reach the logs either.
+    const accounts = await db.db.collection('users').find({}).project({ password: 1, email: 1 }).toArray();
+    assert.equal(accounts.length, 2);
+    assert(accounts.every((account) => typeof account.password === 'string' && account.password !== password));
+    const secrets = [password, ...accounts.flatMap((account) => [account.password, account.email]),
+      secret, refreshSecret, accessToken, refreshToken, address, '/proc/', ...used,
       cookieOf(second), cookieOf(login), cookieOf(rotate), cookieOf(other), `${password}x`];
     assert(stderr.startsWith(startupOutput));
     assert.equal(stderr.slice(startupOutput.length), '', 'nothing is printed after startup');
