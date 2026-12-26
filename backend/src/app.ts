@@ -16,12 +16,13 @@ import {
 import authControllers from './controllers/auth';
 import UserModel from './models/user';
 import ProductModel, { bindImageCleanup } from './models/product';
+import accessGate from './routes/access';
 import authRoutes from './routes/auth';
 import * as products from './adapters/products';
 import orderController from './controllers/orders';
 import productControllers from './controllers/products';
 import NotFoundError from './errors/not-found';
-import authenticateAccess, { authenticateRefresh } from './middlewares/auth';
+import authenticateAccess, { authenticateRefresh, requireAccess } from './middlewares/auth';
 import errorHandler from './middlewares/error-handler';
 import { errorLogger, requestLogger } from './middlewares/logger';
 import orderRoutes from './routes/orders';
@@ -64,8 +65,11 @@ mongoose.connect(config.dbAddress)
     // always operate on the same authorized directory inode.
     app.use(requestLogger);
     app.use(cors({ origin: config.originAllow, credentials: true }));
+    // Must stay before the routers and the JSON parser: access is checked
+    // before any body is read or path parameter is decoded.
+    app.use(accessGate(authenticateAccess(access.verify)));
     app.use('/upload', uploadRoutes(
-      authenticateAccess(access.verify),
+      requireAccess,
       uploadController(tempAccess.store, config.uploadSizeLimit, config.uploadPath),
       config.uploadSizeLimit,
     ));
@@ -82,7 +86,7 @@ mongoose.connect(config.dbAddress)
     });
     app.use(express.static(path.join(__dirname, 'public')));
     app.use('/auth', authRoutes(auth, {
-      access: authenticateAccess(access.verify),
+      access: requireAccess,
       refresh: authenticateRefresh(refresh.verify, 'refresh'),
       logout: authenticateRefresh(refresh.verify, 'logout'),
     }));
@@ -93,7 +97,7 @@ mongoose.connect(config.dbAddress)
     ));
     app.use('/product', productRoutes(
       productControllers({ ...products, move: images.move }),
-      authenticateAccess(access.verify),
+      requireAccess,
     ));
     app.use('/order', orderRoutes(orderController(products.findPrices)));
     app.use((_req, _res, next) => next(new NotFoundError()));

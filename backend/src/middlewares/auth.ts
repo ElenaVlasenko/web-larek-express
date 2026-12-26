@@ -21,7 +21,10 @@ type Verify = (token: string) => { id: string | null } | null;
 
 const authenticateAccess = (verify: Verify): RequestHandler => {
   const handler: RequestHandler = (req, res, next) => {
-    validate(req, res, (error?: unknown) => {
+    // celebrate makes each validated segment read-only on the object it
+    // receives. A child object keeps the headers of the request replaceable,
+    // so a later celebrate check of them does not fail.
+    validate(Object.create(req), res, (error?: unknown) => {
       if (error) return next(new UnauthorizedError('Необходима авторизация', { cause: error }));
       try {
         const header = req.headers.authorization;
@@ -39,6 +42,11 @@ const authenticateAccess = (verify: Verify): RequestHandler => {
 };
 
 export default authenticateAccess;
+
+/** Passes only a request that `authenticateAccess` admitted earlier in the chain. */
+export const requireAccess: RequestHandler = (req, _res, next) => (
+  req.auth ? next() : next(new UnauthorizedError('Необходима авторизация'))
+);
 
 const validateCookie = celebrate({
   [Segments.COOKIES]: Joi.object({ refreshToken: Joi.string().required() }).unknown().required(),

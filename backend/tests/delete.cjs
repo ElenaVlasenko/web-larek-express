@@ -318,10 +318,10 @@ test('the product hook and DELETE route release images with isolated MongoDB', a
     const accessToken = registration.body.accessToken;
     const refreshToken = /refreshToken=([^;]+)/.exec(registration.cookie)[1];
     let deletes = 0;
-    // null sends no Authorization header at all.
+    // null sends no Authorization header at all, an empty string sends an empty one.
     const remove = async (id, authorization = `Bearer ${accessToken}`) => {
       deletes += 1;
-      return answer(`/product/${id}`, { method: 'DELETE', headers: authorization ? { Authorization: authorization } : {} });
+      return answer(`/product/${id}`, { method: 'DELETE', headers: authorization === null ? {} : { Authorization: authorization } });
     };
     // An image that is no longer served is also answered by the error pipeline.
     const gone = async (url) => {
@@ -389,9 +389,11 @@ test('the product hook and DELETE route release images with isolated MongoDB', a
       algorithm: 'HS256', audience, expiresIn,
     });
     const tampered = `${accessToken.slice(0, -2)}${accessToken.endsWith('aa') ? 'bb' : 'aa'}`;
+    // A well-formed identifier keeps each later token wrong for exactly one reason.
+    const account = 'a'.repeat(24);
     for (const authorization of [null, '', accessToken, `Basic ${accessToken}`, 'Bearer not-a-token',
-      `Bearer ${tampered}`, `Bearer ${refreshToken}`, `Bearer ${mint({ _id: 'x' }, refreshSecret, 'access')}`,
-      `Bearer ${mint({ _id: 'x' }, secret, 'access', -1)}`, `Bearer ${mint({ _id: 'x' }, secret, 'refresh')}`,
+      `Bearer ${tampered}`, `Bearer ${refreshToken}`, `Bearer ${mint({ _id: account }, refreshSecret, 'access')}`,
+      `Bearer ${mint({ _id: account }, secret, 'access', -1)}`, `Bearer ${mint({ _id: account }, secret, 'refresh')}`,
       `Bearer ${mint({ _id: 'not-an-identifier' }, secret, 'access')}`]) {
       expectFailure(await remove(second._id, authorization), 401, 'Необходима авторизация');
       expectFailure(await remove('not-an-id', authorization), 401, 'Необходима авторизация');

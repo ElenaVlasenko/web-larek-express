@@ -9,9 +9,9 @@ type ProductControllers = ReturnType<typeof productControllers>;
 const productRoutes = (controllers: ProductControllers, auth: RequestHandler) => {
   const router = Router();
   router.get('/', controllers.list);
-  router.post('/', validateProduct, controllers.create);
-  router.patch('/:productId', validateProductUpdate, controllers.update);
-  // Access is checked before the identifier, so an unknown caller cannot probe products.
+  // Access is checked before data and identifier, so an unknown caller cannot probe products.
+  router.post('/', auth, validateProduct, controllers.create);
+  router.patch('/:productId', auth, validateProductUpdate, controllers.update);
   router.delete('/:productId', auth, validateProductDelete, controllers.remove);
   return router;
 };
