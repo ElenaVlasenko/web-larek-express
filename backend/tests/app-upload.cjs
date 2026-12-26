@@ -1,0 +1,81 @@
+const assert = require('node:assert/strict');
+const { spawn, execFileSync } = require('node:child_process');
+const crypto = require('node:crypto');
+const fs = require('node:fs/promises');
+const net = require('node:net');
+const os = require('node:os');
+const path = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
+const backend = path.resolve(__dirname, '..');
+const appPath = path.join(backend, 'dist/app.js');
+const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const waitExit = child => new Promise(resolve => child.once('exit', resolve));
+const freePort = () => new Promise((resolve, reject) => {
+  const server = net.createServer(); server.on('error', reject);
+  server.listen(0, '127.0.0.1', () => { const { port } = server.address(); server.close(() => resolve(port)); });
+});
+(async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'a06-app-'));
+  const container = `a06-${crypto.randomBytes(8).toString('hex')}`;
+  let started = false; let app;
+  try {
+    docker('run', '-d', '--rm', '--pull=never', '--name', container, '-p', '127.0.0.1::27017', 'mongo:7'); started = true;
+    const mongoPort = docker('port', container, '27017/tcp').split(':').pop();
+    const port = await freePort(); const secret = crypto.randomBytes(32).toString('hex');
+    const refreshSecret = crypto.randomBytes(32).toString('hex');
+    const env = { ...process.env, PORT: String(port), DB_ADDRESS: `mongodb://127.0.0.1:${mongoPort}/a06_${crypto.randomBytes(8).toString('hex')}`,
+      JWT_ACCESS_SECRET: secret, JWT_REFRESH_SECRET: refreshSecret, UPLOAD_PATH: 'assets',
+      UPLOAD_PATH_TEMP: path.join(root, 'files'), UPLOAD_SIZE_LIMIT: '8B' };
+    for (const [index, publicRoot] of ['src/public', 'dist/public'].map(p => path.join(backend, p)).entries()) {
+      const alias = path.join(root, `alias${index}`); await fs.symlink(publicRoot, alias);
+      for (const bad of [publicRoot, path.join(publicRoot, 'missing/nested'), path.join(alias, 'nested')]) {
+        const child = spawn(process.execPath, [appPath], { cwd: root, env: { ...env, UPLOAD_PATH_TEMP: bad }, stdio: 'ignore' });
+        assert.notEqual(await waitExit(child), 0);
+      }
+    }
+    for (const bad of ['../assets', '/assets', 'assets/../images', 'assets?query']) {
+      const child = spawn(process.execPath, [appPath], { cwd: root, env: { ...env, UPLOAD_PATH: bad }, stdio: 'ignore' });
+      assert.notEqual(await waitExit(child), 0);
+    }
+    app = spawn(process.execPath, [appPath], { cwd: root, env, stdio: 'ignore' });
+    const base = `http://127.0.0.1:${port}`; const get = (url, opts) => fetch(base + url, opts);
+    let ready = false;
+    for (let i = 0; i < 150; i += 1) {
+      if (await get('/product').then(res => res.status === 200).catch(() => false)) { ready = true; break; }
+      if (app.exitCode !== null) break; await delay(100);
+    }
+    assert(ready, 'compiled app failed to start');
+    const json = body => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const productResponse = await get('/product', json({ title: 'Test product', category: 'test', price: 42, image: { fileName: '/images/Shell.png', originalName: 'Shell.png' } }));
+    assert.equal(productResponse.status, 201); const product = await productResponse.json();
+    const catalog = await (await get('/product')).json(); assert.equal(catalog.total, 1); assert.equal(catalog.items[0]._id, product._id);
+    const order = await get('/order', json({ payment: 'card', email: 'test@example.com', phone: '1', address: 'test', total: 42, items: [product._id] }));
+    assert.equal(order.status, 200); assert.equal((await order.json()).total, 42);
+    assert.equal((await get('/images/Shell.png')).status, 200);
+    const password = crypto.randomBytes(16).toString('hex');
+    const registration = await get('/auth/register', json({ email: `${crypto.randomBytes(8).toString('hex')}@example.com`, password }));
+    assert.equal(registration.status, 200); const { accessToken } = await registration.json(); assert(accessToken);
+    const upload = async (size, authenticated) => {
+      const form = new FormData(); form.append('file', new Blob([Buffer.alloc(size, 65)], { type: 'image/png' }), 'same.png');
+      return get('/upload', { method: 'POST', headers: authenticated ? { Authorization: `Bearer ${accessToken}` } : {}, body: form });
+    };
+    assert.equal((await upload(8, false)).status, 401); assert.equal((await upload(9, true)).status, 400);
+    const response = await upload(8, true); assert.equal(response.status, 200);
+    const image = await response.json(); assert.match(image.fileName, /^\/assets\/[0-9a-f-]+\.png$/);
+    assert.deepEqual(Object.keys(image).sort(), ['fileName', 'originalName']); assert.equal(image.originalName, 'same.png');
+    assert.deepEqual(await fs.readFile(path.join(root, 'files', path.basename(image.fileName))), Buffer.alloc(8, 65));
+    assert.equal((await get(image.fileName)).status, 404); assert.equal((await get(`/temp/${path.basename(image.fileName)}`)).status, 404);
+    await delay(300);
+    for (const name of ['request.log', 'error.log']) {
+      const raw = await fs.readFile(path.join(root, name), 'utf8');
+      for (const sensitive of [password, secret, refreshSecret, accessToken]) assert(!raw.includes(sensitive));
+      const statuses = raw.trim().split('\n').map(JSON.parse).map(row => row.meta.res?.statusCode ?? row.meta.status);
+      for (const status of [400, 401, 404]) assert(statuses.includes(status));
+      if (name === 'request.log') for (const status of [200, 201]) assert(statuses.includes(status));
+    }
+    console.log('compiled app, isolated MongoDB, paths, public routes and logs passed');
+  } finally {
+    if (app && app.exitCode === null) { app.kill(); await waitExit(app); }
+    if (started) docker('rm', '-f', container); await fs.rm(root, { recursive: true, force: true });
+  }
+})().catch(error => { console.error(error.message); process.exitCode = 1; });

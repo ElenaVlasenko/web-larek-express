@@ -10,9 +10,9 @@ const extensions: Record<string, string> = {
   'image/svg+xml': '.svg',
 };
 
-export const uploadImage = async (file: UploadFile, store: Store) => {
+export const uploadImage = async (file: UploadFile, store: Store, publicPath: string) => {
   const extension = extensions[file.mimeType];
   if (!extension) return { ok: false as const };
   const name = await store(file.bytes, extension);
-  return { ok: true as const, fileName: `/images/${name}`, originalName: file.originalName };
+  return { ok: true as const, fileName: `/${publicPath}/${name}`, originalName: file.originalName };
 };

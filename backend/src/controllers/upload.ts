@@ -4,13 +4,13 @@ import { uploadImage } from '../use-cases/upload';
 
 type Store = Parameters<typeof uploadImage>[1];
 
-const uploadController = (store: Store, sizeLimit: number): RequestHandler => (
+const uploadController = (store: Store, sizeLimit: number, publicPath: string): RequestHandler => (
   async (req, res, next) => {
     try {
       if (!req.file || req.file.size > sizeLimit) return next(new BadRequestError('Некорректный файл'));
       const result = await uploadImage({
         bytes: req.file.buffer, originalName: req.file.originalname, mimeType: req.file.mimetype,
-      }, store);
+      }, store, publicPath);
       if (!result.ok) return next(new BadRequestError('Некорректный файл'));
       return res.json({ fileName: result.fileName, originalName: result.originalName });
     } catch (error: unknown) {

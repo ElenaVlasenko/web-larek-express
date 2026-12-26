@@ -40,9 +40,16 @@ const uploadSize = (value: string): number => {
   return bytes;
 };
 
+const uploadPublicPath = (value: string): string => {
+  if (!/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*$/.test(value)) {
+    throw new Error('UPLOAD_PATH должен быть безопасным относительным путём');
+  }
+  return value;
+};
+
 const config = {
   uploadPathTemp: process.env.UPLOAD_PATH_TEMP ?? 'temp',
-  uploadPath: process.env.UPLOAD_PATH ?? 'images',
+  uploadPath: uploadPublicPath(process.env.UPLOAD_PATH ?? 'images'),
   uploadSizeLimit: uploadSize(process.env.UPLOAD_SIZE_LIMIT ?? '5MB'),
   port: Number(process.env.PORT ?? 3000),
   dbAddress: process.env.DB_ADDRESS ?? 'mongodb://127.0.0.1:27017/weblarek',

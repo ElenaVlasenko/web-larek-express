@@ -3,7 +3,7 @@ import express from 'express';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import mongoose from 'mongoose';
-import fileStore from './adapters/files';
+import fileStore, { assertPrivateDirectory } from './adapters/files';
 import uploadController from './controllers/upload';
 import uploadRoutes from './routes/upload';
 import config from './config';
@@ -25,6 +25,11 @@ import { errorLogger, requestLogger } from './middlewares/logger';
 import orderRoutes from './routes/orders';
 import productRoutes from './routes/products';
 
+const staticRoots = ['src', 'dist'].map((directory) => path.resolve(__dirname, '..', directory, 'public'));
+const temporaryDirectory = path.resolve(config.uploadPathTemp);
+assertPrivateDirectory(temporaryDirectory, staticRoots);
+
+const uploadStore = fileStore(temporaryDirectory, staticRoots);
 const app = express();
 const access = tokenAdapter('access', config.jwtAccessSecret, config.authAccessTokenExpiry);
 const refresh = tokenAdapter('refresh', config.jwtRefreshSecret, config.authRefreshTokenExpiry);
@@ -49,7 +54,7 @@ app.use('/auth', authRoutes(auth, {
 }));
 app.use('/upload', uploadRoutes(
   authenticateAccess(access.verify),
-  uploadController(fileStore(path.resolve(config.uploadPathTemp)), config.uploadSizeLimit),
+  uploadController(uploadStore, config.uploadSizeLimit, config.uploadPath),
   config.uploadSizeLimit,
 ));
 app.use('/product', productRoutes(productControllers(products)));

@@ -23,9 +23,9 @@ const NotFound = require('../src/errors/not-found').default;
   try {
     const fakeCalls = [];
     const fake = async (bytes, ext) => { fakeCalls.push([bytes, ext]); return `generated${ext}`; };
-    assert.deepEqual(await uploadImage({ bytes: Buffer.from('abc'), originalName: 'x', mimeType: 'image/png' }, fake),
+    assert.deepEqual(await uploadImage({ bytes: Buffer.from('abc'), originalName: 'x', mimeType: 'image/png' }, fake, 'images'),
       { ok: true, fileName: '/images/generated.png', originalName: 'x' });
-    assert.deepEqual(await uploadImage({ bytes: Buffer.alloc(0), originalName: 'x', mimeType: 'text/plain' }, fake), { ok: false });
+    assert.deepEqual(await uploadImage({ bytes: Buffer.alloc(0), originalName: 'x', mimeType: 'text/plain' }, fake, 'images'), { ok: false });
     assert.equal(fakeCalls.length, 1);
     const secret = crypto.randomBytes(32).toString('hex');
     const token = tokenAdapter('access', secret, 60).sign('123456789012345678901234');
@@ -35,8 +35,8 @@ const NotFound = require('../src/errors/not-found').default;
     const app = express();
     app.use(requestLogger);
     app.use(express.static(path.join(__dirname, '../src/public')));
-    app.use('/upload', uploadRoutes(access(tokenAdapter('access', secret, 60).verify), controller(storeFactory(directory), 8), 8));
-    app.use('/failure', uploadRoutes(access(tokenAdapter('access', secret, 60).verify), controller(storeFactory(path.join(root, 'block', 'temp')), 8), 8));
+    app.use('/upload', uploadRoutes(access(tokenAdapter('access', secret, 60).verify), controller(storeFactory(directory), 8, 'images'), 8));
+    app.use('/failure', uploadRoutes(access(tokenAdapter('access', secret, 60).verify), controller(storeFactory(path.join(root, 'block', 'temp')), 8, 'images'), 8));
     app.use((_req, _res, next) => next(new NotFound()));
     app.use(errorLogger); app.use(errorHandler);
     await fs.writeFile(path.join(root, 'block'), 'x');
