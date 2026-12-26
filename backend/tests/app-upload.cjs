@@ -82,6 +82,13 @@ const freePort = () => new Promise((resolve, reject) => {
       assert.deepEqual(Object.keys(await result.json()), ['message']);
     }
     assert.deepEqual(await fs.readdir(env.UPLOAD_PATH_TEMP), before);
+    const mixedBody = '--abc\r\nContent-Type: image/png\r\n\r\n123\r\n--abc--\r\n';
+    const mixedHeaders = { ...authHeader, 'Content-Type': 'multipart/mixed; boundary=abc' };
+    const mixed = await post(mixedBody, mixedHeaders); assert.equal(mixed.status, 400);
+    assert.deepEqual(Object.keys(await mixed.json()), ['message']);
+    assert.deepEqual(await fs.readdir(env.UPLOAD_PATH_TEMP), before);
+    const noAccess = await post(mixedBody, { 'Content-Type': 'multipart/mixed; boundary=abc' });
+    assert.equal(noAccess.status, 401); assert.deepEqual(await fs.readdir(env.UPLOAD_PATH_TEMP), before);
     const malformedPublic = await get('/order', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{' });
     assert.equal(malformedPublic.status, 400);
     const preflight = await get('/upload', { method: 'OPTIONS', headers: { Origin: 'http://localhost:5173', 'Access-Control-Request-Method': 'POST' } });

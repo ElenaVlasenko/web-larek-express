@@ -1,5 +1,6 @@
 import { Router, type RequestHandler } from 'express';
 import multer from 'multer';
+import { Joi } from 'celebrate';
 import BadRequestError from '../errors/bad-request';
 
 const uploadRoutes = (access: RequestHandler, controller: RequestHandler, sizeLimit: number) => {
@@ -20,7 +21,15 @@ const uploadRoutes = (access: RequestHandler, controller: RequestHandler, sizeLi
     }
     return next(error);
   });
-  router.post('/', access, parse, controller);
+  const headers = Joi.object({
+    'content-type': Joi.string().pattern(/^multipart\/form-data(?:\s*;|$)/i).required(),
+  }).unknown();
+  const validateContentType: RequestHandler = (req, _res, next) => {
+    const { error } = headers.validate(req.headers, { convert: false });
+    if (error) return next(new BadRequestError('Некорректный запрос', { cause: error }));
+    return next();
+  };
+  router.post('/', access, validateContentType, parse, controller);
   return router;
 };
 
