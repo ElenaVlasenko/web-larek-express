@@ -29,3 +29,8 @@ export const saveSession: AuthDependencies['saveSession'] = async (id, token) =>
   const result = await UserModel.updateOne({ _id: id }, { $push: { tokens: { token } } });
   if (result.modifiedCount !== 1) throw new Error('Не удалось сохранить сессию');
 };
+
+export const findUser = async (id: string): Promise<PublicUser | null> => {
+  const document = await UserModel.findById(id);
+  return document ? toPublicUser(document) : null;
+};

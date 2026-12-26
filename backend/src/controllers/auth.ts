@@ -1,10 +1,16 @@
 import type { RequestHandler, Response } from 'express';
+import NotFoundError from '../errors/not-found';
 import UnauthorizedError from '../errors/unauthorized';
 import {
-  AuthDependencies, Credentials, Registration, Session, login as authenticate, register as signUp,
+  AuthDependencies, Credentials, Registration, Session, PublicUser,
+  getCurrentUser as fetchCurrentUser, login as authenticate, register as signUp,
 } from '../use-cases/auth';
 
-const authControllers = (dependencies: AuthDependencies, refreshLifetime: number) => {
+const authControllers = (
+  dependencies: AuthDependencies,
+  refreshLifetime: number,
+  findUser: (id: string) => Promise<PublicUser | null>,
+) => {
   const sendSession = (res: Response, { user, accessToken, refreshToken }: Session) => {
     res.cookie('refreshToken', refreshToken, {
       httpOnly: true,
@@ -36,7 +42,19 @@ const authControllers = (dependencies: AuthDependencies, refreshLifetime: number
     return undefined;
   };
 
-  return { register, login };
+  const getCurrentUser: RequestHandler = async (req, res, next) => {
+    try {
+      if (!req.auth) return next(new UnauthorizedError());
+      const user = await fetchCurrentUser(findUser, req.auth._id);
+      if (!user) return next(new NotFoundError());
+      res.json({ user, success: true });
+    } catch (error: unknown) {
+      return next(error);
+    }
+    return undefined;
+  };
+
+  return { register, login, getCurrentUser };
 };
 
 export default authControllers;

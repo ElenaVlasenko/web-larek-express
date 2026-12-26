@@ -6,7 +6,9 @@ import mongoose from 'mongoose';
 import config from './config';
 import { comparePassword } from './adapters/passwords';
 import tokenAdapter from './adapters/tokens';
-import { createUser, findForLogin, saveSession } from './adapters/users';
+import {
+  createUser, findForLogin, findUser, saveSession,
+} from './adapters/users';
 import authControllers from './controllers/auth';
 import UserModel from './models/user';
 import authRoutes from './routes/auth';
@@ -14,6 +16,7 @@ import * as products from './adapters/products';
 import orderController from './controllers/orders';
 import productControllers from './controllers/products';
 import NotFoundError from './errors/not-found';
+import authenticateAccess from './middlewares/auth';
 import errorHandler from './middlewares/error-handler';
 import { errorLogger, requestLogger } from './middlewares/logger';
 import orderRoutes from './routes/orders';
@@ -28,14 +31,14 @@ const auth = authControllers({
   comparePassword,
   saveSession,
   issueTokens: (id) => ({ accessToken: access.sign(id), refreshToken: refresh.sign(id) }),
-}, config.authRefreshTokenExpiry);
+}, config.authRefreshTokenExpiry, findUser);
 
 app.use(requestLogger);
 app.use(cors({ origin: config.originAllow, credentials: true }));
 app.use(express.json());
 app.use(cookieParser());
 app.use(express.static(path.join(__dirname, 'public')));
-app.use('/auth', authRoutes(auth));
+app.use('/auth', authRoutes(auth, authenticateAccess(access.verify)));
 app.use('/product', productRoutes(productControllers(products)));
 app.use('/order', orderRoutes(orderController(products.findPrices)));
 app.use((_req, _res, next) => next(new NotFoundError()));

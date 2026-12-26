@@ -38,3 +38,8 @@ export const login = async (
   if (!account || !await dependencies.comparePassword(password, account.passwordHash)) return null;
   return startSession(dependencies, account);
 };
+
+export const getCurrentUser = async (
+  findUser: (id: string) => Promise<PublicUser | null>,
+  id: string,
+): Promise<PublicUser | null> => findUser(id);

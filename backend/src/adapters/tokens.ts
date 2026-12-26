@@ -14,7 +14,7 @@ const tokenAdapter = (purpose: 'access' | 'refresh', secret: string, lifetime: n
       const payload = jwt.verify(token, secret, { algorithms: ['HS256'], audience: purpose });
       if (typeof payload === 'string' || payload.aud !== purpose
         || typeof payload.exp !== 'number' || typeof payload._id !== 'string'
-        || !payload._id) return null;
+        || !/^[a-f\d]{24}$/i.test(payload._id)) return null;
       return payload._id;
     } catch (error: unknown) {
       if (error instanceof jwt.JsonWebTokenError) return null;
