@@ -65,6 +65,28 @@ const freePort = () => new Promise((resolve, reject) => {
     assert.deepEqual(Object.keys(image).sort(), ['fileName', 'originalName']); assert.equal(image.originalName, 'same.png');
     assert.deepEqual(await fs.readFile(path.join(root, 'files', path.basename(image.fileName))), Buffer.alloc(8, 65));
     assert.equal((await get(image.fileName)).status, 404); assert.equal((await get(`/temp/${path.basename(image.fileName)}`)).status, 404);
+    const form = new FormData();
+    form.append('file', new Blob(['abc'], { type: 'image/png' }), 'ёлка.png');
+    const authHeader = { Authorization: `Bearer ${accessToken}` };
+    const post = (body, headers) => get('/upload', { method: 'POST', body, headers });
+    const unicode = await post(form, authHeader); assert.equal(unicode.status, 200);
+    const unicodeImage = await unicode.json(); assert.equal(unicodeImage.originalName, 'ёлка.png');
+    assert.match(unicodeImage.fileName, /^\/assets\/[0-9a-f-]+\.png$/);
+    const before = await fs.readdir(env.UPLOAD_PATH_TEMP);
+    for (const [body, headers, expected] of [
+      [form, { ...authHeader, 'Content-Type': 'multipart/form-data' }, 400],
+      ['--boundary\r\n', { ...authHeader, 'Content-Type': 'multipart/form-data; boundary=boundary' }, 400],
+      ['{', { 'Content-Type': 'application/json' }, 401],
+    ]) {
+      const result = await post(body, headers); assert.equal(result.status, expected);
+      assert.deepEqual(Object.keys(await result.json()), ['message']);
+    }
+    assert.deepEqual(await fs.readdir(env.UPLOAD_PATH_TEMP), before);
+    const malformedPublic = await get('/order', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{' });
+    assert.equal(malformedPublic.status, 400);
+    const preflight = await get('/upload', { method: 'OPTIONS', headers: { Origin: 'http://localhost:5173', 'Access-Control-Request-Method': 'POST' } });
+    assert.equal(preflight.status, 204); assert.equal(preflight.headers.get('access-control-allow-origin'), 'http://localhost:5173');
+    assert.equal((await get('/product')).status, 200);
     await delay(300);
     for (const name of ['request.log', 'error.log']) {
       const raw = await fs.readFile(path.join(root, name), 'utf8');

@@ -44,6 +44,11 @@ const auth = authControllers({
 
 app.use(requestLogger);
 app.use(cors({ origin: config.originAllow, credentials: true }));
+app.use('/upload', uploadRoutes(
+  authenticateAccess(access.verify),
+  uploadController(uploadStore, config.uploadSizeLimit, config.uploadPath),
+  config.uploadSizeLimit,
+));
 app.use(express.json());
 app.use(cookieParser());
 app.use(express.static(path.join(__dirname, 'public')));
@@ -52,11 +57,6 @@ app.use('/auth', authRoutes(auth, {
   refresh: authenticateRefresh(refresh.verify, 'refresh'),
   logout: authenticateRefresh(refresh.verify, 'logout'),
 }));
-app.use('/upload', uploadRoutes(
-  authenticateAccess(access.verify),
-  uploadController(uploadStore, config.uploadSizeLimit, config.uploadPath),
-  config.uploadSizeLimit,
-));
 app.use('/product', productRoutes(productControllers(products)));
 app.use('/order', orderRoutes(orderController(products.findPrices)));
 app.use((_req, _res, next) => next(new NotFoundError()));

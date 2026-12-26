@@ -38,6 +38,8 @@ const NotFound = require('../src/errors/not-found').default;
     app.use('/upload', uploadRoutes(access(tokenAdapter('access', secret, 60).verify), controller(storeFactory(directory), 8, 'images'), 8));
     app.use('/failure', uploadRoutes(access(tokenAdapter('access', secret, 60).verify), controller(storeFactory(path.join(root, 'block', 'temp')), 8, 'images'), 8));
     app.use((_req, _res, next) => next(new NotFound()));
+    let capturedError;
+    app.use((error, _req, _res, next) => { capturedError = error; next(error); });
     app.use(errorLogger); app.use(errorHandler);
     await fs.writeFile(path.join(root, 'block'), 'x');
     server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
@@ -69,6 +71,12 @@ const NotFound = require('../src/errors/not-found').default;
       const result = await send(options); assert.equal(result.status, 400); assert.deepEqual(Object.keys(result.body), ['message']);
       assert.equal((await fs.readdir(directory)).length, 6);
     }
+    const malformed = await fetch(`${base}/upload`, {
+      method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'multipart/form-data' }, body: 'invalid',
+    });
+    assert.equal(malformed.status, 400); assert.deepEqual(Object.keys(await malformed.json()), ['message']);
+    assert.equal(capturedError.cause.message, 'Multipart: Boundary not found');
+    assert.equal((await fs.readdir(directory)).length, 6);
     const failed = await send({ url: '/failure' }); assert.equal(failed.status, 500); assert.deepEqual(Object.keys(failed.body), ['message']);
     assert.equal((await send()).status, 200);
     assert.equal((await fetch(base + '/images/Shell.png')).status, 200);
