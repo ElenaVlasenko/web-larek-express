@@ -1,4 +1,4 @@
-import type { AuthDependencies, PublicUser } from '../use-cases/auth';
+import type { AuthDependencies, FindUser, PublicUser } from '../use-cases/auth';
 import UserModel from '../models/user';
 
 const toPublicUser = (
@@ -30,7 +30,7 @@ export const saveSession: AuthDependencies['saveSession'] = async (id, token) =>
   if (result.modifiedCount !== 1) throw new Error('Не удалось сохранить сессию');
 };
 
-export const findUser = async (id: string): Promise<PublicUser | null> => {
+export const findUser: FindUser = async (id) => {
   const document = await UserModel.findById(id);
   return document ? toPublicUser(document) : null;
 };

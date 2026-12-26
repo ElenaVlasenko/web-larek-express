@@ -1,6 +1,7 @@
 export type Credentials = { email: string; password: string };
 export type Registration = Credentials & { name?: string };
 export type PublicUser = { email: string; name: string };
+export type FindUser = (id: string) => Promise<PublicUser | null>;
 type Account = { id: string; user: PublicUser };
 type Tokens = { accessToken: string; refreshToken: string };
 export type Session = Tokens & { user: PublicUser };
@@ -40,6 +41,6 @@ export const login = async (
 };
 
 export const getCurrentUser = async (
-  findUser: (id: string) => Promise<PublicUser | null>,
+  findUser: FindUser,
   id: string,
 ): Promise<PublicUser | null> => findUser(id);

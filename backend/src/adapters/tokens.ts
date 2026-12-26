@@ -17,7 +17,7 @@ const tokenAdapter = (purpose: 'access' | 'refresh', secret: string, lifetime: n
         || !/^[a-f\d]{24}$/i.test(payload._id)) return null;
       return payload._id;
     } catch (error: unknown) {
-      if (error instanceof jwt.JsonWebTokenError) return null;
+      if (error instanceof jwt.JsonWebTokenError || error instanceof SyntaxError) return null;
       throw error;
     }
   };

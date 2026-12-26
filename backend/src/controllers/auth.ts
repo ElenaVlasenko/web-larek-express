@@ -2,14 +2,14 @@ import type { RequestHandler, Response } from 'express';
 import NotFoundError from '../errors/not-found';
 import UnauthorizedError from '../errors/unauthorized';
 import {
-  AuthDependencies, Credentials, Registration, Session, PublicUser,
+  AuthDependencies, Credentials, Registration, Session, FindUser,
   getCurrentUser as fetchCurrentUser, login as authenticate, register as signUp,
 } from '../use-cases/auth';
 
 const authControllers = (
   dependencies: AuthDependencies,
   refreshLifetime: number,
-  findUser: (id: string) => Promise<PublicUser | null>,
+  findUser: FindUser,
 ) => {
   const sendSession = (res: Response, { user, accessToken, refreshToken }: Session) => {
     res.cookie('refreshToken', refreshToken, {
@@ -44,9 +44,9 @@ const authControllers = (
 
   const getCurrentUser: RequestHandler = async (req, res, next) => {
     try {
-      if (!req.auth) return next(new UnauthorizedError());
+      if (!req.auth) return next(new UnauthorizedError('Необходима авторизация'));
       const user = await fetchCurrentUser(findUser, req.auth._id);
-      if (!user) return next(new NotFoundError());
+      if (!user) return next(new NotFoundError('Пользователь не найден'));
       res.json({ user, success: true });
     } catch (error: unknown) {
       return next(error);
