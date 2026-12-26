@@ -256,10 +256,12 @@ test('the compiled app admits five routes by access before data and files, with 
     const refreshSecret = randomBytes(32).toString('hex');
     const address = `mongodb://127.0.0.1:${mongoPort}/a10_app_${randomBytes(6).toString('hex')}`;
     // Uploads, the public catalog and the cron target all live in this run's directory.
+    // Token lifetimes come from here too, so the cookie checks do not depend on the environment.
     const env = {
       ...process.env, PORT: String(port), DB_ADDRESS: address,
       JWT_ACCESS_SECRET: secret, JWT_REFRESH_SECRET: refreshSecret, UPLOAD_PATH: 'assets',
       UPLOAD_PATH_TEMP: path.join(root, 'files'), UPLOAD_SIZE_LIMIT: '8B',
+      AUTH_ACCESS_TOKEN_EXPIRY: '10m', AUTH_REFRESH_TOKEN_EXPIRY: '7d',
     };
     app = spawn(process.execPath, [appPath], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let stderr = '';
@@ -277,17 +279,19 @@ test('the compiled app admits five routes by access before data and files, with 
     let requests = 1;
     let failures = 0;
     const raw = (...args) => { requests += 1; return probe(...args); };
-    // Every answer must be exactly one JSON document.
+    // Every answer must be exactly one JSON document. A failed check names the
+    // request only: an answer may carry tokens, and a parser error quotes its input.
     const answer = async (method, target, headers = {}, body = '') => {
       const response = await raw(method, target, headers, body);
-      let parsed;
-      assert.doesNotThrow(() => { parsed = JSON.parse(response.text); }, `${method} ${target} is not one JSON document`);
-      assert.equal(typeof parsed, 'object');
+      let parsed = null;
+      try { parsed = JSON.parse(response.text); } catch { parsed = null; }
+      assert.ok(parsed && typeof parsed === 'object', `${method} ${target} is not one JSON object`);
       return { status: response.status, body: parsed, headers: response.headers, cookie: response.headers['set-cookie'] };
     };
+    // A failed check reports the names of the fields, never the answer itself.
     const expectFailure = (response, code, message) => {
       failures += 1;
-      assert.equal(response.status, code, JSON.stringify(response.body));
+      assert.equal(response.status, code, `answered fields: ${Object.keys(response.body).join(', ')}`);
       assert.deepEqual(Object.keys(response.body), ['message']);
       assert.equal(typeof response.body.message, 'string');
       if (message) assert.equal(response.body.message, message);
@@ -303,10 +307,12 @@ test('the compiled app admits five routes by access before data and files, with 
       state.push(await tree(env.UPLOAD_PATH_TEMP), await tree(path.join(root, 'public')));
       return createHash('sha256').update(JSON.stringify(state)).digest('hex');
     };
+    // The comparison is reported as a fact: a hash is derived from a dump that
+    // holds password hashes and session tokens, and it does not belong in a message.
     const unchanged = async (label, action) => {
       const before = await snapshot();
       await action();
-      assert.equal(await snapshot(), before, `${label} changed the database or the files`);
+      assert.ok(await snapshot() === before, `${label} changed the database or the files`);
     };
 
     const json = (body, headers = {}) => [{ ...headers, 'Content-Type': 'application/json' }, JSON.stringify(body)];
@@ -315,7 +321,14 @@ test('the compiled app admits five routes by access before data and files, with 
     const registration = await answer('POST', '/auth/register', ...json({ email, password, name: 'Админ' }));
     assert.equal(registration.status, 200);
     const accessToken = registration.body.accessToken;
-    const cookieOf = (response) => /refreshToken=([^;]+)/.exec(response.cookie)[1];
+    const cookieOf = (response) => /refreshToken=([^;]+)/.exec(String(response.cookie ?? ''))?.[1];
+    // A cookie for a message: its value is replaced, its name and attributes stay.
+    const cookieWithoutValue = (response) => {
+      const text = String(response.cookie?.[0] ?? '');
+      const first = /^([^=;]+)=([^;]*)/.exec(text);
+      if (!first) return '<no cookie>';
+      return `${first[1]}=${first[2] ? '<token>' : ''}${text.slice(first[0].length)}`;
+    };
     const refreshToken = cookieOf(registration);
     const bearer = { Authorization: `Bearer ${accessToken}` };
     const withToken = (value, headers = {}) => {
@@ -520,12 +533,15 @@ test('the compiled app admits five routes by access before data and files, with 
     const login = await answer('POST', '/auth/login', ...json({ email, password }));
     assert.equal(login.status, 200);
     assert.deepEqual(login.body.user, profile.user);
-    assert.match(login.cookie[0], /refreshToken=.+; Max-Age=604800; Path=\/; Expires=.+GMT; HttpOnly; SameSite=Lax$/);
+    // Tokens and cookies are checked through facts and messages without values:
+    // a failing run must not print them.
+    assert.ok(/^refreshToken=<token>; Max-Age=604800; Path=\/; Expires=.+GMT; HttpOnly; SameSite=Lax$/.test(cookieWithoutValue(login)),
+      `login cookie: ${cookieWithoutValue(login)}`);
     const rotate = await answer('GET', '/auth/token', { Cookie: `refreshToken=${cookieOf(login)}` });
     assert.equal(rotate.status, 200);
     assert.deepEqual(rotate.body.user, profile.user);
-    assert.notEqual(rotate.body.accessToken, accessToken);
-    assert.notEqual(cookieOf(rotate), cookieOf(login));
+    assert.ok(typeof rotate.body.accessToken === 'string' && rotate.body.accessToken !== accessToken, 'rotation issues a new access token');
+    assert.ok(typeof cookieOf(rotate) === 'string' && cookieOf(rotate) !== cookieOf(login), 'rotation issues a new refresh cookie');
     expectFailure(await answer('GET', '/auth/token', { Cookie: `refreshToken=${cookieOf(login)}` }), 401, 'Сессия завершена');
     // Rotating or ending one session leaves the others alone.
     const other = await answer('GET', '/auth/token', { Cookie: `refreshToken=${refreshToken}` });
@@ -533,7 +549,8 @@ test('the compiled app admits five routes by access before data and files, with 
     const logout = await answer('GET', '/auth/logout', { Cookie: `refreshToken=${cookieOf(other)}` });
     assert.equal(logout.status, 200);
     assert.deepEqual(logout.body, { success: true });
-    assert.match(logout.cookie[0], /refreshToken=;.*Expires=Thu, 01 Jan 1970 00:00:00 GMT/);
+    assert.ok(/refreshToken=;.*Expires=Thu, 01 Jan 1970 00:00:00 GMT/.test(cookieWithoutValue(logout)),
+      `logout cookie: ${cookieWithoutValue(logout)}`);
     expectFailure(await answer('GET', '/auth/logout', { Cookie: `refreshToken=${cookieOf(other)}` }), 401, 'Сессия завершена');
     expectFailure(await answer('POST', '/auth/login', ...json({ email, password: `${password}x` })), 401, 'Неверная почта или пароль');
 
@@ -564,16 +581,26 @@ test('the compiled app admits five routes by access before data and files, with 
     app = null;
     const used = Object.values(tokens).filter((value) => typeof value === 'string' && value)
       .map((value) => value.replace(/^Bearer /, ''));
-    // Stored password hashes and logins must not reach the logs either.
+    // Stored password hashes and logins must not reach the logs either. Every
+    // secret has a name, so a failed search names it instead of printing it.
     const accounts = await db.db.collection('users').find({}).project({ password: 1, email: 1 }).toArray();
     assert.equal(accounts.length, 2);
     assert(accounts.every((account) => typeof account.password === 'string' && account.password !== password));
-    const secrets = [password, ...accounts.flatMap((account) => [account.password, account.email]),
-      secret, refreshSecret, accessToken, refreshToken, address, '/proc/', ...used,
-      cookieOf(second), cookieOf(login), cookieOf(rotate), cookieOf(other), `${password}x`];
+    const secrets = {
+      password, wrongPassword: `${password}x`, secret, refreshSecret, address, proc: '/proc/', accessToken,
+      registrationCookie: refreshToken, secondCookie: cookieOf(second), loginCookie: cookieOf(login),
+      rotatedCookie: cookieOf(rotate), otherCookie: cookieOf(other),
+    };
+    used.forEach((value, index) => { secrets[`token${index}`] = value; });
+    accounts.forEach((account, index) => {
+      secrets[`hash${index}`] = account.password;
+      secrets[`login${index}`] = account.email;
+    });
+    assert(Object.values(secrets).every((value) => typeof value === 'string' && value.length > 0), 'every secret is a non-empty string');
+    // Only the amount of later output is reported, not the output itself.
     assert(stderr.startsWith(startupOutput));
-    assert.equal(stderr.slice(startupOutput.length), '', 'nothing is printed after startup');
-    for (const value of secrets) assert(!stderr.includes(value));
+    assert.equal(stderr.length - startupOutput.length, 0, 'nothing is printed after startup');
+    for (const [label, value] of Object.entries(secrets)) assert.ok(!stderr.includes(value), `stderr contains ${label}`);
     const requestsLog = (await fs.readFile(path.join(root, 'request.log'), 'utf8')).trim().split('\n').map(JSON.parse);
     const errors = (await fs.readFile(path.join(root, 'error.log'), 'utf8')).trim().split('\n').map(JSON.parse);
     const statusOf = (row) => row.meta.res?.statusCode ?? row.meta.status;
@@ -591,7 +618,7 @@ test('the compiled app admits five routes by access before data and files, with 
       assert.deepEqual(Object.keys(row.meta.req).sort(), ['httpVersion', 'method', 'originalUrl', 'url']);
     }
     const recorded = JSON.stringify([...requestsLog, ...errors]);
-    for (const value of secrets) assert(!recorded.includes(value));
+    for (const [label, value] of Object.entries(secrets)) assert.ok(!recorded.includes(value), `the logs contain ${label}`);
     console.log('compiled app: five protected routes, public routes, CORS and logs passed');
   } finally {
     if (app && app.exitCode === null) { app.kill(); await waitExit(app); }
