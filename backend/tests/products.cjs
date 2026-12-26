@@ -17,11 +17,11 @@ test('move precedes the write, compensate only failed writes', async () => {
   const move = async name => {
     assert.equal(name, image.fileName);
     events.push('move');
-    return async () => { events.push('undo'); };
+    return { publish: () => events.push('publish'), rollback: async () => { events.push('undo'); } };
   };
   const save = async body => { events.push('save'); return body; };
   assert.deepEqual(await createProduct(save, move, input), { status: 'saved', product: input });
-  assert.deepEqual(events.splice(0), ['move', 'save']);
+  assert.deepEqual(events.splice(0), ['move', 'save', 'publish']);
   const fail = new Error('test');
   await assert.rejects(createProduct(async () => { events.push('save'); throw fail; }, move, input), fail);
   assert.deepEqual(events.splice(0), ['move', 'save', 'undo']);
@@ -96,10 +96,10 @@ test('moving an upload rejects active writes, links and occupied names', async t
     assert.equal(await images.move('/nested/images/' + link), null);
     const results = await Promise.all([images.move(url), images.move(url)]);
     assert.equal(results.filter(Boolean).length, 1);
-    assert.equal(String(await images.read(url)), 'data');
+    assert.equal(await images.read(url), null);
     await fs.rename(target, target + '.moved');
     await fs.writeFile(target, 'replacement');
-    await assert.rejects(results.find(Boolean)());
+    await assert.rejects(results.find(Boolean).rollback());
     assert.equal(await fs.readFile(target, 'utf8'), 'replacement');
     await fs.symlink(root, 'public/redirect');
     await assert.rejects(temp.images('redirect/images'));
@@ -110,3 +110,83 @@ test('moving an upload rejects active writes, links and occupied names', async t
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+const withUpload = async action => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'product-transfer-'));
+  const cwd = process.cwd();
+  process.chdir(root);
+  const temp = await tempDirectoryAccess('temp', ['public']);
+  const images = await temp.images('images');
+  try {
+    const name = await temp.store(Buffer.from('abc'), '.png');
+    const fileName = '/images/' + name;
+    const body = { ...input, image: { ...image, fileName } };
+    await action({ images, name, fileName, body, source: 'temp/' + name, target: 'public' + fileName });
+  } finally {
+    await images.close();
+    await temp.close();
+    process.chdir(cwd);
+    await fs.rm(root, { recursive: true, force: true });
+  }
+};
+
+test('a failed stat leaves no copy and the same upload can be retried', t => withUpload(async ({
+  images, fileName, body, source,
+}) => {
+  const open = fs.open;
+  let injected = false;
+  const fault = t.mock.method(fs, 'open', async (...args) => {
+    const file = await open(...args);
+    if (args[1] === 'wx' && !injected) {
+      file.stat = async () => {
+        injected = true;
+        throw Object.assign(new Error('EIO'), { code: 'EIO' });
+      };
+    }
+    return file;
+  });
+  await assert.rejects(createProduct(assert.fail, images.move, body), { code: 'EIO' });
+  fault.mock.restore();
+  assert(injected);
+  assert.equal(await fs.readFile(source, 'utf8'), 'abc');
+  assert.deepEqual(await fs.readdir('public/images'), []);
+  assert.equal(await images.read(fileName), null);
+  const result = await createProduct(async () => {
+    assert.equal(await images.read(fileName), null);
+    return body;
+  }, images.move, body);
+  assert.equal(result.status, 'saved');
+  assert.equal(String(await images.read(fileName)), 'abc');
+}));
+
+for (const side of ['source', 'target']) {
+  test('replacement at atomic removal survives on ' + side, t => withUpload(async ({
+    images, name, body, source, target,
+  }) => {
+    const victim = side === 'source' ? source : target;
+    const rename = fs.rename;
+    let injected = false;
+    const intercept = () => {
+      t.mock.method(fs, 'rename', async (from, to) => {
+        if (!injected && path.basename(from) === name) {
+          injected = true;
+          await rename(victim, victim + '.old');
+          await fs.writeFile(victim, 'replacement');
+        }
+        return rename(from, to);
+      });
+    };
+    if (side === 'source') intercept();
+    let saved = false;
+    await assert.rejects(createProduct(async () => {
+      saved = true;
+      intercept();
+      throw new Error('rejected');
+    }, images.move, body));
+    assert(injected);
+    assert.equal(saved, side === 'target');
+    assert.equal(await fs.readFile(victim, 'utf8'), 'replacement');
+    assert.equal(await fs.readFile(victim + '.old', 'utf8'), 'abc');
+    if (side === 'source') assert.deepEqual(await fs.readdir('public/images'), []);
+  }));
+}

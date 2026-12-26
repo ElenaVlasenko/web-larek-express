@@ -18,32 +18,36 @@ export const listProducts = async (list: ListProducts) => {
 
 export type UpdateProduct = (id: string, changes: Partial<ProductInput>) => Promise<Product | null>;
 
-/** A successful move returns compensation scoped to this particular file. */
-export type MoveImage = (fileName: string) => Promise<null | (() => Promise<void>)>;
+/** The moved file stays hidden until the caller publishes it after a successful save. */
+export type MoveImage = (fileName: string) => Promise<null | {
+  publish: () => void;
+  rollback: () => Promise<void>;
+}>;
 
 const saveProduct = async (
   move: MoveImage,
   image: ProductInput['image'] | undefined,
   save: () => Promise<Product | null>,
 ) => {
-  const undo = image && await move(image.fileName);
-  if (undo === null) return { status: 'invalidImage' as const };
+  const transfer = image && await move(image.fileName);
+  if (transfer === null) return { status: 'invalidImage' as const };
 
   let product;
   try {
     product = await save();
   } catch (error: unknown) {
     try {
-      await undo?.();
+      await transfer?.rollback();
     } catch (rollbackError: unknown) {
       throw new AggregateError([error, rollbackError], 'Не удалось отменить перенос', { cause: error });
     }
     throw error;
   }
   if (!product) {
-    await undo?.();
+    await transfer?.rollback();
     return { status: 'missing' as const };
   }
+  transfer?.publish();
   return { status: 'saved' as const, product };
 };
 

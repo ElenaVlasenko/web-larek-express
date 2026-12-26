@@ -37,10 +37,23 @@ const freePort = () => new Promise((resolve, reject) => {
       const child = spawn(process.execPath, [appPath], { cwd: root, env: { ...env, UPLOAD_PATH: bad }, stdio: 'ignore' });
       assert.notEqual(await waitExit(child), 0);
     }
-    // Inject a failed public write after a partial write in this child only.
+    // Pause real writes at the adapter boundary or inject a partial file write in this child only.
     const fault = path.join(root, 'fault.cjs');
     await fs.writeFile(fault, `
       const fs = require('fs/promises');
+      const products = require('node:module').createRequire(process.argv[1])('./adapters/products');
+      for (const method of ['create', 'update']) {
+        const save = products[method];
+        products[method] = async (...args) => {
+          if (require('fs').existsSync('pause')) {
+            await fs.writeFile('pending', method);
+            for (let i = 0; i < 500 && require('fs').existsSync('pause'); i += 1) {
+              await require('node:timers/promises').setTimeout(10);
+            }
+          }
+          return save(...args);
+        };
+      }
       const open = fs.open;
       fs.open = async (...args) => {
         const handle = await open(...args);
@@ -113,6 +126,25 @@ const freePort = () => new Promise((resolve, reject) => {
       assert.equal(result.status, 200);
       return result.json();
     };
+    const delayedWrite = async (url, body, status) => {
+      const pause = path.join(root, 'pause');
+      const pending = path.join(root, 'pending');
+      await fs.writeFile(pause, '');
+      const request = write(url, body, status);
+      try {
+        for (let i = 0; i < 200 && !require('fs').existsSync(pending); i += 1) await delay(10);
+        assert.equal(await fs.readFile(pending, 'utf8'), url === '/product' ? 'create' : 'update');
+        await fs.unlink(pending);
+        await fs.stat(publicFile(body.image));
+        await assert.rejects(fs.stat(tempFile(body.image)), { code: 'ENOENT' });
+        assert.equal((await get(body.image.fileName)).status, 404);
+      } finally {
+        await fs.unlink(pause);
+        await request;
+      }
+      if (status >= 400) assert.equal((await get(body.image.fileName)).status, 404);
+      return request;
+    };
     const current = async () => (await (await get('/product')).json()).items.find(p => p._id === product._id);
     assert.deepEqual(product.image, image);
     await assert.rejects(fs.stat(tempFile(image)), { code: 'ENOENT' });
@@ -120,14 +152,15 @@ const freePort = () => new Promise((resolve, reject) => {
     const patch = { price: 0, description: 'description' };
     assert.deepEqual(await write(productPath, patch, 200), { ...product, ...patch });
     const updated = { ...product, ...patch, price: null, image: unicodeImage };
-    assert.deepEqual(await write(productPath, { price: null, image: unicodeImage }, 200), updated);
+    assert.deepEqual(await delayedWrite(productPath, { price: null, image: unicodeImage }, 200), updated);
     assert.deepEqual(await current(), updated);
     await checkBytes(unicodeImage.fileName, Buffer.from('abc'));
     const second = { title: 'AB', category: 'test', image: await uploaded() };
     for (const changes of [{ title: 'a' }, { title: 'a'.repeat(31) }, { title: 22 },
       { category: undefined }, { image: undefined }, { image: { fileName: image.fileName } },
       { price: -1 }, { price: '1' }]) await write('/product', { ...second, ...changes }, 400);
-    const created = await write('/product', second, 201);
+    const created = await delayedWrite('/product', second, 201);
+    await checkBytes(second.image.fileName, Buffer.alloc(5, 65));
     assert.equal(created.price, null);
     assert.equal((await write('/product/' + created._id, { title: 'x'.repeat(30) }, 200)).title.length, 30);
     await write('/product/invalid', patch, 400);
@@ -139,7 +172,7 @@ const freePort = () => new Promise((resolve, reject) => {
     }
     const rejected = async (url, body, status) => {
       const candidate = await uploaded();
-      await write(url, { ...body, image: candidate }, status);
+      await delayedWrite(url, { ...body, image: candidate }, status);
       await assert.rejects(fs.stat(publicFile(candidate)), { code: 'ENOENT' });
       assert.deepEqual(await current(), updated);
       await checkBytes(unicodeImage.fileName, Buffer.from('abc'));

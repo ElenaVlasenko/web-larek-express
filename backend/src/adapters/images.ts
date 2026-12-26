@@ -1,6 +1,7 @@
+import { randomUUID } from 'crypto';
 import { constants, type Stats } from 'fs';
 import {
-  type FileHandle, lstat, open, mkdir, unlink,
+  type FileHandle, link, lstat, open, mkdir, mkdtemp, rename, rmdir, unlink,
 } from 'fs/promises';
 import path from 'path';
 import type { MoveImage } from '../use-cases/products';
@@ -32,7 +33,9 @@ const openDirectory = async (parent: FileHandle, segments: string[]): Promise<Fi
   return openDirectory(child, rest);
 };
 
-const readRegularFile = async (target: string) => {
+type ImageFile = { bytes: Buffer; stats: Stats };
+
+const readRegularFile = async (target: string): Promise<ImageFile | null> => {
   try {
     const file = await open(target, constants.O_NOFOLLOW + constants.O_NONBLOCK);
     try {
@@ -53,10 +56,90 @@ const matches = (current: Stats, expected: Stats) => (
   && current.birthtimeMs === expected.birthtimeMs
 );
 
-const removeOwned = async (target: string, expected: Stats) => {
-  const current = await lstat(target);
-  if (!matches(current, expected)) throw new Error('Файл был заменён');
-  await unlink(target);
+// A fresh 0700 directory on the same filesystem lets us claim a name atomically.
+// Never recursively remove it: an entry we could not restore must survive.
+const withPrivateSlot = async <T>(
+  parent: FileHandle,
+  action: (slot: string) => Promise<T>,
+): Promise<T> => {
+  const directory = await mkdtemp(path.join(anchor(parent), '.transfer-'));
+  const handle = await open(directory, constants.O_DIRECTORY + constants.O_NOFOLLOW);
+  try {
+    return await action(path.join(anchor(handle), randomUUID()));
+  } finally {
+    await handle.close();
+    await rmdir(directory).catch((error: unknown) => {
+      if (!hasCode(error, 'ENOTEMPTY')) throw error;
+    });
+  }
+};
+
+const removeOwned = (parent: FileHandle, target: string, expected: Stats) => (
+  withPrivateSlot(parent, async (slot) => {
+    await rename(target, slot);
+    try {
+      if (!matches(await lstat(slot), expected)) throw new Error('Файл был заменён');
+    } catch (error: unknown) {
+      // link restores even a symlink without following it or replacing a new arrival.
+      try {
+        await link(slot, target);
+        await unlink(slot);
+      } catch (restoreError: unknown) {
+        throw new AggregateError([error, restoreError], 'Ошибка восстановления', { cause: error });
+      }
+      throw error;
+    }
+    await unlink(slot);
+  })
+);
+
+const prepareCopy = async (file: FileHandle, bytes: Buffer) => {
+  try {
+    await file.writeFile(bytes);
+    return await file.stat();
+  } finally {
+    await file.close();
+  }
+};
+
+const transferFile = async (
+  directory: FileHandle,
+  target: string,
+  temporary: FileHandle,
+  source: string,
+  image: ImageFile,
+) => {
+  let installed: Stats | undefined;
+  try {
+    await withPrivateSlot(directory, async (slot) => {
+      const file = await open(slot, 'wx');
+      try {
+        const stats = await prepareCopy(file, image.bytes);
+        // Only a complete, verified file can acquire the final name.
+        try {
+          await link(slot, target);
+          installed = stats;
+        } catch (error: unknown) {
+          if (!hasCode(error, 'EEXIST')) throw error;
+        }
+      } finally {
+        await unlink(slot);
+      }
+    });
+    if (!installed) return null;
+    if (!matches(await lstat(target), installed)) throw new Error('Изображение было заменено');
+    await removeOwned(temporary, source, image.stats);
+    return installed;
+  } catch (error: unknown) {
+    if (installed) {
+      try {
+        await removeOwned(directory, target, installed);
+      } catch (rollbackError: unknown) {
+        throw new AggregateError([error, rollbackError], 'Ошибка переноса', { cause: error });
+      }
+    }
+    throw error;
+  }
 };
 
 const productImages = async (
@@ -74,48 +157,32 @@ const productImages = async (
     const name = nameOf(url);
     if (!name || busy.has(name)) return null;
     const image = await readRegularFile(path.join(anchor(directory), name));
-    return image?.bytes ?? null;
+    return busy.has(name) ? null : image?.bytes ?? null;
   };
   const move: MoveImage = async (url) => {
     const name = nameOf(url);
     if (!name || busy.has(name)) return null;
     busy.add(name);
+    let pending = false;
     try {
       const source = path.join(anchor(temporary), name);
       const target = path.join(anchor(directory), name);
       const image = await readRegularFile(source);
       if (!image) return null;
-      // Temp and public may live on different filesystems. Exclusive creation
-      // reserves this URL without overwriting even a dangling symlink.
-      const file = await open(target, 'wx').catch((error: unknown) => {
-        if (hasCode(error, 'EEXIST')) return null;
-        throw error;
-      });
-      if (!file) return null;
-      const stats = await file.stat().catch(async (error: unknown) => {
-        await file.close();
-        throw error;
-      });
-      const undo = () => removeOwned(target, stats);
-      try {
+      const expected = await transferFile(directory, target, temporary, source, image);
+      if (!expected) return null;
+      pending = true;
+      const publish = () => { busy.delete(name); };
+      const rollback = async () => {
         try {
-          await file.writeFile(image.bytes);
+          await removeOwned(directory, target, expected);
         } finally {
-          await file.close();
+          busy.delete(name);
         }
-        if (!matches(await lstat(target), stats)) throw new Error('Изображение было заменено');
-        await removeOwned(source, image.stats);
-      } catch (error: unknown) {
-        try {
-          await undo();
-        } catch (rollbackError: unknown) {
-          throw new AggregateError([error, rollbackError], 'Ошибка переноса', { cause: error });
-        }
-        throw error;
-      }
-      return undo;
+      };
+      return { publish, rollback };
     } finally {
-      busy.delete(name);
+      if (!pending) busy.delete(name);
     }
   };
   return { move, read, close: () => directory.close() };
