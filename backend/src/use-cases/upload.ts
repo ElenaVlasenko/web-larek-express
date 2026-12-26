@@ -1,6 +1,6 @@
 export type UploadFile = { bytes: Uint8Array; originalName: string; mimeType: string };
 
-type Store = (bytes: Uint8Array, extension: string) => Promise<string>;
+export type Store = (bytes: Uint8Array, extension: string) => Promise<string>;
 
 const extensions: Record<string, string> = {
   'image/png': '.png',

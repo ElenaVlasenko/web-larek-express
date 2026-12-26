@@ -3,7 +3,7 @@ import express from 'express';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import mongoose from 'mongoose';
-import fileStore, { assertPrivateDirectory, type TempDirectoryAccess, tempDirectoryAccess } from './adapters/files';
+import { assertPrivateDirectory, type TempDirectoryAccess, tempDirectoryAccess } from './adapters/files';
 import cronScheduler from './adapters/scheduler';
 import uploadController from './controllers/upload';
 import uploadRoutes from './routes/upload';
@@ -31,7 +31,6 @@ const staticRoots = ['src', 'dist'].map((directory) => path.resolve(__dirname, '
 const temporaryDirectory = path.resolve(config.uploadPathTemp);
 assertPrivateDirectory(temporaryDirectory, staticRoots);
 
-const uploadStore = fileStore(temporaryDirectory, staticRoots);
 const runCleanup = (access: TempDirectoryAccess): Promise<void> => removeStaleUploads(
   access,
   Date.now(),
@@ -53,34 +52,35 @@ const auth = authControllers({
   issueTokens: (id) => ({ accessToken: access.sign(id), refreshToken: refresh.sign(id) }),
 }, config.authRefreshTokenExpiry, findUser);
 
-app.use(requestLogger);
-app.use(cors({ origin: config.originAllow, credentials: true }));
-app.use('/upload', uploadRoutes(
-  authenticateAccess(access.verify),
-  uploadController(uploadStore, config.uploadSizeLimit, config.uploadPath),
-  config.uploadSizeLimit,
-));
-app.use(express.json());
-app.use(cookieParser());
-app.use(express.static(path.join(__dirname, 'public')));
-app.use('/auth', authRoutes(auth, {
-  access: authenticateAccess(access.verify),
-  refresh: authenticateRefresh(refresh.verify, 'refresh'),
-  logout: authenticateRefresh(refresh.verify, 'logout'),
-}));
-app.use('/product', productRoutes(productControllers(products)));
-app.use('/order', orderRoutes(orderController(products.findPrices)));
-app.use((_req, _res, next) => next(new NotFoundError()));
-app.use(errorLogger);
-app.use(errorHandler);
-
 mongoose.connect(config.dbAddress)
   .then(() => UserModel.init())
   .then(() => tempDirectoryAccess(temporaryDirectory, staticRoots))
-  .then((cleanup) => {
+  .then((tempAccess) => {
+    // One pinned access serves both upload storage and cleanup, so the two
+    // always operate on the same authorized directory inode.
+    app.use(requestLogger);
+    app.use(cors({ origin: config.originAllow, credentials: true }));
+    app.use('/upload', uploadRoutes(
+      authenticateAccess(access.verify),
+      uploadController(tempAccess.store, config.uploadSizeLimit, config.uploadPath),
+      config.uploadSizeLimit,
+    ));
+    app.use(express.json());
+    app.use(cookieParser());
+    app.use(express.static(path.join(__dirname, 'public')));
+    app.use('/auth', authRoutes(auth, {
+      access: authenticateAccess(access.verify),
+      refresh: authenticateRefresh(refresh.verify, 'refresh'),
+      logout: authenticateRefresh(refresh.verify, 'logout'),
+    }));
+    app.use('/product', productRoutes(productControllers(products)));
+    app.use('/order', orderRoutes(orderController(products.findPrices)));
+    app.use((_req, _res, next) => next(new NotFoundError()));
+    app.use(errorLogger);
+    app.use(errorHandler);
     // Scheduling starts only after successful initialization: its timer must
     // not keep the process alive or delete anything when startup fails.
-    cronScheduler(config.uploadCleanupSchedule, () => runCleanup(cleanup));
+    cronScheduler(config.uploadCleanupSchedule, () => runCleanup(tempAccess));
     app.listen(config.port);
   })
   .catch(async () => {

@@ -1,21 +1,14 @@
 import { randomUUID } from 'crypto';
-import { lstatSync, realpathSync } from 'fs';
+import { lstatSync, realpathSync, statSync } from 'fs';
 import {
-  lstat, mkdir, open, readdir, stat, unlink,
+  lstat, mkdir, open, readdir, unlink,
 } from 'fs/promises';
 import path from 'path';
 import type { ListTempFiles, RemoveTempFile, TempFile } from '../use-cases/cleanup';
+import type { Store } from '../use-cases/upload';
 
 const isMissingError = (error: unknown): boolean => (
   typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT'
-);
-
-// Absolute paths whose store write is still running; cleanup leaves them
-// alone for the whole write and drops the protection afterwards.
-const writesInProgress = new Set<string>();
-
-const isWriteInProgress = (directory: string, name: string): boolean => (
-  writesInProgress.has(path.join(directory, name))
 );
 
 // Resolve symlinks even when the final directory has not been created yet.
@@ -52,10 +45,11 @@ const contains = (parent: string, child: string): boolean => {
     || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
 };
 
-// The startup verdict goes stale when the directory is later renamed or
-// replaced by a link into the public catalog, so listing and deletion call
-// this again right before acting and test containment in both directions
-// against the current filesystem state.
+// Authorization of the temporary directory placement at startup and at the
+// moment the directory handle is opened, in both containment directions.
+// Runtime operations never re-check the mutable path: they are bound to the
+// pinned handle instead, and the identity comparison at opening ties that
+// handle to the directory this check authorized.
 export const assertPrivateDirectory = (directory: string, roots: string[]): void => {
   const target = resolveExisting(directory);
   roots.forEach((root) => {
@@ -69,66 +63,60 @@ export const assertPrivateDirectory = (directory: string, roots: string[]): void
   });
 };
 
-type Store = (bytes: Uint8Array, extension: string) => Promise<string>;
-
-const fileStore = (directory: string, roots: string[] = []): Store => async (bytes, extension) => {
-  assertPrivateDirectory(directory, roots);
-  await mkdir(directory, { recursive: true });
-  assertPrivateDirectory(directory, roots);
-  const name = `${randomUUID()}${extension}`;
-  const target = path.join(directory, name);
-  writesInProgress.add(target);
-  try {
-    const file = await open(target, 'wx');
-    try {
-      await file.writeFile(bytes);
-      await file.close();
-    } catch (error: unknown) {
-      await file.close().catch(() => undefined);
-      await unlink(target).catch(() => undefined);
-      throw error;
-    }
-  } finally {
-    writesInProgress.delete(target);
-  }
-  return name;
-};
-
 export type TempDirectoryAccess = {
   list: ListTempFiles;
   remove: RemoveTempFile;
+  store: Store;
   close: () => Promise<void>;
 };
 
-// The open handle pins the authorized directory inode, and /proc/self/fd
-// resolves to that captured directory no matter how the temporary path is
-// later renamed or replaced by a link, so scanning and unlinking traverse
-// only the authorized directory, including when its parent changes. Both
-// operations rebuild the anchor from the live descriptor, which also keeps
-// the handle itself out of garbage collection. This anchor exists on Linux
-// only: when it is unavailable the whole startup fails instead of running
-// deletions bound to a mutable path. Entries are still read via lstat, so
-// symlinks inside are never followed or removed, and birthtime guards a
-// file created moments ago with a reset mtime.
+// One pinned access shared between upload storage and cleanup: the handle
+// pins the authorized directory inode and /proc/self/fd resolves to that
+// captured directory no matter how the temporary path is later renamed or
+// replaced by a link, so writing, scanning and unlinking traverse only the
+// authorized directory, including when its parent changes. The identity of
+// the actually opened handle is compared with the directory captured right
+// before opening, so a swap during startup refuses instead of pinning a
+// foreign target. Both operations rebuild the anchor from the live
+// descriptor, which also keeps the handle itself out of garbage collection.
+// This anchor exists on Linux only: when it is unavailable, or when the
+// opened identity does not match, the whole startup fails with the original
+// error kept as cause. Deletion of the pinned directory fails new writes,
+// so uploads can never silently land in a recreated directory that cleanup
+// would never see. Entries are still read via lstat, so symlinks inside are
+// never followed or removed, and birthtime guards a file created moments
+// ago with a reset mtime.
 export const tempDirectoryAccess = async (
   directory: string,
   roots: string[],
 ): Promise<TempDirectoryAccess> => {
   assertPrivateDirectory(directory, roots);
   await mkdir(directory, { recursive: true });
-  assertPrivateDirectory(directory, roots);
-  const handle = await open(directory, 'r');
+  const resolved = resolveExisting(directory);
+  const authorized = statSync(resolved);
+  assertPrivateDirectory(resolved, roots);
+  const handle = await open(resolved, 'r');
   const anchor = () => path.join('/proc/self/fd', String(handle.fd));
+  let opened: { dev: number; ino: number };
   try {
-    await stat(anchor());
-  } catch {
+    opened = statSync(anchor());
+  } catch (error: unknown) {
     await handle.close().catch(() => undefined);
-    throw new Error('Очистка временного каталога работает только там, где доступен /proc/self/fd');
+    throw new Error('Очистка временного каталога работает только там, где доступен /proc/self/fd', {
+      cause: error,
+    });
   }
+  if (opened.dev !== authorized.dev || opened.ino !== authorized.ino) {
+    await handle.close().catch(() => undefined);
+    throw new Error('Открытый каталог не совпадает с разрешённым временным каталогом');
+  }
+  // Names of store writes that are still running; cleanup leaves them alone
+  // for the whole write and drops the protection afterwards.
+  const writesInProgress = new Set<string>();
   const list: ListTempFiles = async () => {
     const names = await readdir(anchor());
     const entries = await Promise.all(names.map(async (name): Promise<TempFile | null> => {
-      if (isWriteInProgress(directory, name)) return null;
+      if (writesInProgress.has(name)) return null;
       try {
         const stats = await lstat(path.join(anchor(), name));
         return stats.isFile()
@@ -142,14 +130,35 @@ export const tempDirectoryAccess = async (
     return entries.filter((entry): entry is TempFile => entry !== null);
   };
   const remove: RemoveTempFile = async (name) => {
-    if (isWriteInProgress(directory, name)) throw new Error('Временный файл ещё записывается');
+    if (writesInProgress.has(name)) throw new Error('Временный файл ещё записывается');
     try {
       await unlink(path.join(anchor(), name));
     } catch (error: unknown) {
       if (!isMissingError(error)) throw error;
     }
   };
-  return { list, remove, close: () => handle.close() };
+  const store: Store = async (bytes, extension) => {
+    const name = `${randomUUID()}${extension}`;
+    writesInProgress.add(name);
+    try {
+      const file = await open(path.join(anchor(), name), 'wx');
+      try {
+        await file.writeFile(bytes);
+        await file.close();
+      } catch (error: unknown) {
+        await file.close().catch(() => undefined);
+        await unlink(path.join(anchor(), name)).catch(() => undefined);
+        throw error;
+      }
+    } finally {
+      writesInProgress.delete(name);
+    }
+    return name;
+  };
+  return {
+    list,
+    remove,
+    store,
+    close: () => handle.close(),
+  };
 };
-
-export default fileStore;

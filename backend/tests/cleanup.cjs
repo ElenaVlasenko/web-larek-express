@@ -10,7 +10,7 @@ const { mock } = require('node:test');
 
 require('ts-node/register');
 const { staleUploadNames, removeStaleUploads } = require('../src/use-cases/cleanup');
-const { default: fileStore, tempDirectoryAccess } = require('../src/adapters/files');
+const { tempDirectoryAccess } = require('../src/adapters/files');
 const cronScheduler = require('../src/adapters/scheduler').default;
 
 const backend = path.resolve(__dirname, '..');
@@ -115,18 +115,83 @@ const unitChecks = () => withDirectory('a07-unit-', async (root) => {
     }
   }
 
-  const refusalDir = path.join(root, 'refusal');
-  const realStat = fs.stat;
-  fs.stat = async (...args) => {
-    if (String(args[0]).startsWith('/proc/self/fd/')) {
-      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+  for (const swapKind of ['temp', 'parent']) {
+    for (const publicTarget of [true, false]) {
+      const caseRoot = path.join(root, `open-swap-${swapKind}-${publicTarget ? 'public' : 'outside'}`);
+      const parent = path.join(caseRoot, 'parent');
+      const temp = path.join(parent, 'temp');
+      const publicDir = path.join(caseRoot, 'public');
+      const target = publicTarget ? publicDir : path.join(caseRoot, 'outside');
+      await fs.mkdir(temp, { recursive: true });
+      await fs.mkdir(path.join(target, 'temp'), { recursive: true });
+      await fs.writeFile(path.join(temp, 'a.png'), 'TEMP');
+      await fs.writeFile(path.join(target, 'temp', 'a.png'), 'KEEP');
+      const swap = async () => {
+        if (swapKind === 'temp') {
+          await fs.rename(temp, `${temp}-saved`);
+          await fs.symlink(path.join(target, 'temp'), temp);
+        } else {
+          await fs.rename(parent, `${parent}-saved`);
+          await fs.symlink(target, parent);
+        }
+      };
+      const realOpen = fs.open;
+      let swapped = false;
+      fs.open = async (...args) => {
+        if (!swapped) {
+          swapped = true;
+          await swap();
+        }
+        return realOpen(...args);
+      };
+      try {
+        await assert.rejects(
+          tempDirectoryAccess(temp, [publicDir]),
+          /не совпадает с разрешённым/,
+          `${swapKind} swap to ${target} must refuse the opened identity`,
+        );
+      } finally {
+        fs.open = realOpen;
+      }
+      assert.equal(await fs.readFile(path.join(target, 'temp', 'a.png'), 'utf8'), 'KEEP', `${swapKind} swap to ${target} removed a foreign file`);
+      await fs.rm(caseRoot, { recursive: true, force: true });
     }
-    return realStat(...args);
+  }
+
+  const refusalDir = path.join(root, 'refusal');
+  const fsSync = require('node:fs');
+  const missingError = Object.assign(new Error('EACCES sentinel'), { code: 'EACCES' });
+  const realStatSync = fsSync.statSync;
+  fsSync.statSync = (...args) => {
+    if (String(args[0]).startsWith('/proc/self/fd/')) throw missingError;
+    return realStatSync(...args);
+  };
+  let causePreserved = false;
+  const beforeFds = new Set(await fs.readdir('/proc/self/fd'));
+  try {
+    await assert.rejects(tempDirectoryAccess(refusalDir, [path.join(root, 'refusal-public')]), (error) => {
+      causePreserved = error.cause === missingError;
+      return /proc\/self\/fd/.test(error.message);
+    });
+  } finally {
+    fsSync.statSync = realStatSync;
+  }
+  assert(causePreserved, 'original caught error must be preserved as cause');
+  const afterFds = new Set(await fs.readdir('/proc/self/fd'));
+  for (const fd of afterFds) assert(beforeFds.has(fd), 'refused access must close its directory handle');
+
+  const mismatchDir = path.join(root, 'mismatch');
+  fsSync.statSync = (...args) => {
+    const stats = realStatSync(...args);
+    if (String(args[0]).startsWith('/proc/self/fd/')) {
+      return Object.assign(Object.create(Object.getPrototypeOf(stats)), stats, { ino: stats.ino + 1 });
+    }
+    return stats;
   };
   try {
-    await assert.rejects(tempDirectoryAccess(refusalDir, [path.join(root, 'refusal-public')]), /proc\/self\/fd/);
+    await assert.rejects(tempDirectoryAccess(mismatchDir, [path.join(root, 'mismatch-public')]), /не совпадает с разрешённым/);
   } finally {
-    fs.stat = realStat;
+    fsSync.statSync = realStatSync;
   }
 
   const storeDir = path.join(root, 'store');
@@ -139,7 +204,7 @@ const unitChecks = () => withDirectory('a07-unit-', async (root) => {
   const gate = new Promise((resolve) => { release = resolve; });
   fs.open = async (...args) => {
     const handle = await realOpen(...args);
-    if (args[1] === 'wx' && String(args[0]).startsWith(storeDir)) {
+    if (args[1] === 'wx' && String(args[0]).includes('/proc/self/fd/')) {
       const realWrite = handle.writeFile.bind(handle);
       handle.writeFile = async (bytes) => {
         await realWrite(bytes.subarray(0, 1));
@@ -151,8 +216,7 @@ const unitChecks = () => withDirectory('a07-unit-', async (root) => {
     return handle;
   };
   try {
-    const store = fileStore(storeDir, storeRoots);
-    const pending = store(Buffer.from('ABCD'), '.png');
+    const pending = storeAccess.store(Buffer.from('ABCD'), '.png');
     await delay(300);
     assert.deepEqual(await storeAccess.list(), [], 'unfinished store write must be invisible to cleanup');
     const survived = await removeStaleUploads(storeAccess, horizon, 3600);
@@ -167,6 +231,18 @@ const unitChecks = () => withDirectory('a07-unit-', async (root) => {
     release();
     await storeAccess.close().catch(() => {});
   }
+
+  const bindingDir = path.join(root, 'binding');
+  const bindingAccess = await tempDirectoryAccess(bindingDir, []);
+  const roundTrip = await bindingAccess.store(Buffer.from('RT'), '.png');
+  assert.equal(await fs.readFile(path.join(bindingDir, roundTrip), 'utf8'), 'RT');
+  assert.deepEqual((await bindingAccess.list()).map(file => file.name), [roundTrip]);
+  await bindingAccess.remove(roundTrip);
+  await fs.rmdir(bindingDir);
+  await assert.rejects(bindingAccess.store(Buffer.from('AB'), '.png'), { code: 'ENOENT' }, 'store must fail safely when the binding is lost');
+  assert.deepEqual(await bindingAccess.list(), [], 'lost binding must not expose foreign files');
+  assert(!await exists(bindingDir), 'lost binding must not recreate the directory');
+  await bindingAccess.close();
 
   const moving = path.join(root, 'moving');
   await fs.mkdir(moving);
@@ -470,7 +546,7 @@ const appChecks = () => withDirectory('a07-app-', async (root) => {
       "const fs = require('fs/promises'); const open = fs.open;",
       'fs.open = async (...args) => {',
       '  const h = await open(...args);',
-      "  if (args[1] === 'wx' && String(args[0]).startsWith(process.env.UPLOAD_PATH_TEMP + '/')) {",
+      "  if (args[1] === 'wx' && String(args[0]).startsWith('/proc/self/fd/')) {",
       '    h.writeFile = async (bytes) => {',
       '      await h.write(bytes.subarray(0, 1));',
       '      await h.utimes(1, 1);',
