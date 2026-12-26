@@ -5,7 +5,9 @@ export type TempFile = { name: string; changedAt: number };
 export type ListTempFiles = () => Promise<TempFile[]>;
 
 // Must resolve even when the file has already disappeared, for example was
-// moved to the public catalog while the cleanup was running.
+// moved to the public catalog while the cleanup was running. May reject for
+// an entry that must not be unlinked right now, such as a file whose store
+// write is still running or a directory that stopped looking private.
 export type RemoveTempFile = (name: string) => Promise<void>;
 
 export type CleanupReport = { removed: string[]; failed: string[] };

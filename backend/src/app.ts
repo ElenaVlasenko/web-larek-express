@@ -33,14 +33,13 @@ assertPrivateDirectory(temporaryDirectory, staticRoots);
 
 const uploadStore = fileStore(temporaryDirectory, staticRoots);
 const runCleanup = (): Promise<void> => removeStaleUploads({
-  list: () => listTempFiles(temporaryDirectory),
-  remove: (name: string) => removeTempFile(temporaryDirectory, name),
+  list: () => listTempFiles(temporaryDirectory, staticRoots),
+  remove: (name: string) => removeTempFile(temporaryDirectory, name, staticRoots),
 }, Date.now(), config.uploadCleanupMaxAge).then((report) => {
   if (report.failed.length > 0) {
     console.error(`Не удалось удалить временные файлы: ${report.failed.length}`);
   }
 });
-cronScheduler(config.uploadCleanupSchedule, runCleanup);
 const app = express();
 const access = tokenAdapter('access', config.jwtAccessSecret, config.authAccessTokenExpiry);
 const refresh = tokenAdapter('refresh', config.jwtRefreshSecret, config.authRefreshTokenExpiry);
@@ -77,6 +76,9 @@ app.use(errorHandler);
 mongoose.connect(config.dbAddress)
   .then(() => UserModel.init())
   .then(() => {
+    // Scheduling starts only after successful initialization: its timer must
+    // not keep the process alive or delete anything when startup fails.
+    cronScheduler(config.uploadCleanupSchedule, runCleanup);
     app.listen(config.port);
   })
   .catch(async () => {

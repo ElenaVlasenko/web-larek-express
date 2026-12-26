@@ -1,4 +1,5 @@
 import dotenv from 'dotenv';
+import path from 'path';
 import { validate as validateCronExpression } from 'node-cron';
 
 dotenv.config();
@@ -38,6 +39,18 @@ const cleanupSchedule = (value: string): string => {
   return value;
 };
 
+// An empty value or the working directory itself would put the whole working
+// tree under periodic deletion, so both are rejected before scheduling.
+const uploadTempPath = (value: string): string => {
+  if (value.trim().length === 0) {
+    throw new Error('UPLOAD_PATH_TEMP должен указывать непустой путь к временному каталогу');
+  }
+  if (path.resolve(value) === process.cwd()) {
+    throw new Error('UPLOAD_PATH_TEMP не должен совпадать с рабочим каталогом приложения');
+  }
+  return value;
+};
+
 const uploadSize = (value: string): number => {
   const match = /^(\d+)(B|KB|MB)$/.exec(value);
   const units: Record<string, number> = { B: 1, KB: 1024, MB: 1024 * 1024 };
@@ -56,7 +69,7 @@ const uploadPublicPath = (value: string): string => {
 };
 
 const config = {
-  uploadPathTemp: process.env.UPLOAD_PATH_TEMP ?? 'temp',
+  uploadPathTemp: uploadTempPath(process.env.UPLOAD_PATH_TEMP ?? 'temp'),
   uploadPath: uploadPublicPath(process.env.UPLOAD_PATH ?? 'images'),
   uploadSizeLimit: uploadSize(process.env.UPLOAD_SIZE_LIMIT ?? '5MB'),
   uploadCleanupSchedule: cleanupSchedule(process.env.UPLOAD_CLEANUP_SCHEDULE ?? '0 * * * *'),
