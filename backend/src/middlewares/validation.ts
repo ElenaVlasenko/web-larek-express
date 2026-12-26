@@ -31,3 +31,23 @@ export const validateOrder = celebrate({
     items: Joi.array().items(Joi.string().pattern(/^[a-f\d]{24}$/i).messages({ 'string.pattern.base': 'Некорректный идентификатор товара' })).min(1).required(),
   }).required(),
 }, options);
+
+const credentials = {
+  email: Joi.string().email({ tlds: { allow: false } }).required(),
+  password: Joi.string().required(),
+};
+
+export const validateRegistration = celebrate({
+  [Segments.HEADERS]: headers,
+  [Segments.BODY]: Joi.object({
+    ...credentials,
+    // bcrypt only considers the first 72 bytes of a password.
+    password: credentials.password.min(6).max(72, 'utf8'),
+    name: Joi.string().min(2).max(30),
+  }).required(),
+}, options);
+
+export const validateLogin = celebrate({
+  [Segments.HEADERS]: headers,
+  [Segments.BODY]: Joi.object(credentials).required(),
+}, options);

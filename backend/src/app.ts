@@ -4,6 +4,12 @@ import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import mongoose from 'mongoose';
 import config from './config';
+import { comparePassword } from './adapters/passwords';
+import tokenAdapter from './adapters/tokens';
+import { createUser, findForLogin, saveSession } from './adapters/users';
+import authControllers from './controllers/auth';
+import UserModel from './models/user';
+import authRoutes from './routes/auth';
 import * as products from './adapters/products';
 import orderController from './controllers/orders';
 import productControllers from './controllers/products';
@@ -14,12 +20,22 @@ import orderRoutes from './routes/orders';
 import productRoutes from './routes/products';
 
 const app = express();
+const access = tokenAdapter('access', config.jwtAccessSecret, config.authAccessTokenExpiry);
+const refresh = tokenAdapter('refresh', config.jwtRefreshSecret, config.authRefreshTokenExpiry);
+const auth = authControllers({
+  createUser,
+  findForLogin,
+  comparePassword,
+  saveSession,
+  issueTokens: (id) => ({ accessToken: access.sign(id), refreshToken: refresh.sign(id) }),
+}, config.authRefreshTokenExpiry);
 
 app.use(requestLogger);
 app.use(cors({ origin: config.originAllow, credentials: true }));
 app.use(express.json());
 app.use(cookieParser());
 app.use(express.static(path.join(__dirname, 'public')));
+app.use('/auth', authRoutes(auth));
 app.use('/product', productRoutes(productControllers(products)));
 app.use('/order', orderRoutes(orderController(products.findPrices)));
 app.use((_req, _res, next) => next(new NotFoundError()));
@@ -27,10 +43,12 @@ app.use(errorLogger);
 app.use(errorHandler);
 
 mongoose.connect(config.dbAddress)
+  .then(() => UserModel.init())
   .then(() => {
     app.listen(config.port);
   })
-  .catch((error: unknown) => {
-    console.error('Failed to connect to MongoDB:', error);
+  .catch(async () => {
+    console.error('Failed to initialize MongoDB');
+    await mongoose.disconnect();
     process.exitCode = 1;
   });

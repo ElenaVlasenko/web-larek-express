@@ -1,0 +1,40 @@
+export type Credentials = { email: string; password: string };
+export type Registration = Credentials & { name?: string };
+export type PublicUser = { email: string; name: string };
+type Account = { id: string; user: PublicUser };
+type Tokens = { accessToken: string; refreshToken: string };
+export type Session = Tokens & { user: PublicUser };
+
+type Sessions = {
+  issueTokens: (id: string) => Tokens;
+  saveSession: (id: string, token: string) => Promise<void>;
+};
+
+export type AuthDependencies = Sessions & {
+  createUser: (input: Registration) => Promise<Account>;
+  findForLogin: (email: string) => Promise<(Account & { passwordHash: string }) | null>;
+  comparePassword: (password: string, passwordHash: string) => Promise<boolean>;
+};
+
+const startSession = async (
+  { issueTokens, saveSession }: Sessions,
+  { id, user }: Account,
+): Promise<Session> => {
+  const tokens = issueTokens(id);
+  await saveSession(id, tokens.refreshToken);
+  return { user, ...tokens };
+};
+
+export const register = async (
+  dependencies: Sessions & Pick<AuthDependencies, 'createUser'>,
+  input: Registration,
+): Promise<Session> => startSession(dependencies, await dependencies.createUser(input));
+
+export const login = async (
+  dependencies: Omit<AuthDependencies, 'createUser'>,
+  { email, password }: Credentials,
+): Promise<Session | null> => {
+  const account = await dependencies.findForLogin(email);
+  if (!account || !await dependencies.comparePassword(password, account.passwordHash)) return null;
+  return startSession(dependencies, account);
+};

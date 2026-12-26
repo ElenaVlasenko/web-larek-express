@@ -1,6 +1,6 @@
-import { compare, hash } from 'bcryptjs';
+import { compare, hash, truncates } from 'bcryptjs';
 
 export const hashPassword = (password: string): Promise<string> => hash(password, 12);
-export const comparePassword = (password: string, passwordHash: string): Promise<boolean> => (
-  compare(password, passwordHash)
+export const comparePassword = async (password: string, passwordHash: string): Promise<boolean> => (
+  !truncates(password) && compare(password, passwordHash)
 );

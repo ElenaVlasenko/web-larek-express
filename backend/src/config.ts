@@ -18,14 +18,26 @@ if (jwtAccessSecret === jwtRefreshSecret) {
   process.exit(1);
 }
 
+const lifetimeSeconds = (value: string): number => {
+  const match = /^(\d+)([smhd])$/.exec(value);
+  const units: Record<string, number> = {
+    s: 1, m: 60, h: 3600, d: 86400,
+  };
+  const seconds = match && Number(match[1]) * units[match[2]];
+  if (!seconds || !Number.isSafeInteger(seconds * 1000)) {
+    throw new Error('Укажите положительный срок действия JWT в s, m, h или d');
+  }
+  return seconds;
+};
+
 const config = {
   port: Number(process.env.PORT ?? 3000),
   dbAddress: process.env.DB_ADDRESS ?? 'mongodb://127.0.0.1:27017/weblarek',
   originAllow: process.env.ORIGIN_ALLOW ?? 'http://localhost:5173',
   jwtAccessSecret,
   jwtRefreshSecret,
-  authAccessTokenExpiry: process.env.AUTH_ACCESS_TOKEN_EXPIRY ?? '10m',
-  authRefreshTokenExpiry: process.env.AUTH_REFRESH_TOKEN_EXPIRY ?? '7d',
+  authAccessTokenExpiry: lifetimeSeconds(process.env.AUTH_ACCESS_TOKEN_EXPIRY ?? '10m'),
+  authRefreshTokenExpiry: lifetimeSeconds(process.env.AUTH_REFRESH_TOKEN_EXPIRY ?? '7d'),
 };
 
 export default config;

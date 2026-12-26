@@ -1,6 +1,7 @@
 import type { ErrorRequestHandler } from 'express';
 import { isCelebrateError } from 'celebrate';
 import { Error as MongooseError, mongo } from 'mongoose';
+import UnauthorizedError from '../errors/unauthorized';
 import BadRequestError from '../errors/bad-request';
 import ConflictError from '../errors/conflict';
 import InternalServerError from '../errors/internal-server';
@@ -8,13 +9,13 @@ import NotFoundError from '../errors/not-found';
 
 export const toHttpError = (error: unknown) => {
   if (error instanceof BadRequestError || error instanceof NotFoundError
+    || error instanceof UnauthorizedError
     || error instanceof ConflictError || error instanceof InternalServerError) {
     return error;
   }
 
   if (isCelebrateError(error)) {
-    const detail = error.details.values().next().value;
-    return new BadRequestError(detail?.details[0]?.message ?? 'Некорректный запрос', { cause: error });
+    return new BadRequestError('Некорректный запрос', { cause: error });
   }
 
   if (error instanceof SyntaxError && 'type' in error && error.type === 'entity.parse.failed') {
@@ -27,16 +28,20 @@ export const toHttpError = (error: unknown) => {
   }
 
   if (error instanceof MongooseError.ValidationError) {
-    return new BadRequestError('Некорректные данные товара', { cause: error });
+    return new BadRequestError('Некорректные данные', { cause: error });
   }
 
   if (error instanceof MongooseError.CastError && error.path === '_id') {
-    return new BadRequestError('Некорректный идентификатор товара', { cause: error });
+    return new BadRequestError('Некорректный идентификатор', { cause: error });
   }
 
-  if (error instanceof mongo.MongoServerError && error.code === 11000
-    && error.keyPattern?.title === 1) {
-    return new ConflictError(error);
+  if (error instanceof mongo.MongoServerError && error.code === 11000) {
+    if (error.keyPattern?.title === 1) {
+      return new ConflictError('Товар с таким названием уже существует', { cause: error });
+    }
+    if (error.keyPattern?.email === 1) {
+      return new ConflictError('Пользователь с такой почтой уже существует', { cause: error });
+    }
   }
 
   return new InternalServerError(error);
