@@ -1,6 +1,7 @@
 import path from 'path';
 import express from 'express';
 import cors from 'cors';
+import cookieParser from 'cookie-parser';
 import mongoose from 'mongoose';
 import config from './config';
 import * as products from './adapters/products';
@@ -15,8 +16,9 @@ import productRoutes from './routes/products';
 const app = express();
 
 app.use(requestLogger);
-app.use(cors({ origin: config.originAllow }));
+app.use(cors({ origin: config.originAllow, credentials: true }));
 app.use(express.json());
+app.use(cookieParser());
 app.use(express.static(path.join(__dirname, 'public')));
 app.use('/product', productRoutes(productControllers(products)));
 app.use('/order', orderRoutes(orderController(products.findPrices)));
