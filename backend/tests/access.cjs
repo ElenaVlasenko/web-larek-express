@@ -193,7 +193,8 @@ test('the gate answers exactly what the protected routes serve, and routes stay 
       assert(protectedRoute.length <= 1, `${method} ${target}: ${reached}`);
       if (protectedRoute.length > 0) {
         reached.length = 0;
-        const lonely = await unguarded(method, target, headers, body);
+        // A token that nobody verified is no admission.
+        const lonely = await unguarded(method, target, { ...headers, Authorization: 'Bearer unverified' }, body);
         assert.equal(lonely.status, 401, `${method} ${target} without the gate`);
         if (method !== 'HEAD') assert.equal(lonely.text, DENIED);
         assert.deepEqual(reached, [], `${method} ${target}: handler ran without access`);
@@ -430,6 +431,28 @@ test('the compiled app admits five routes by access before data and files, with 
         expectFailure(await answer(method, target, { 'Content-Type': 'application/json' }, '{'), 401, 'Необходима авторизация');
       });
     }
+    // Access is answered while the client is still sending the body.
+    const unfinished = async (method, target, headers) => {
+      await unchanged(`${method} ${target} with an unfinished body`, async () => {
+        requests += 1;
+        failures += 1;
+        const status = await new Promise((resolve, reject) => {
+          const req = http.request({ host: '127.0.0.1', port, method, path: target,
+            headers: { ...headers, 'Content-Length': '100000' } }, (res) => {
+            res.resume();
+            res.on('end', () => { clearTimeout(timer); req.destroy(); resolve(res.statusCode); });
+          });
+          const timer = setTimeout(() => { req.destroy(); reject(new Error(`${method} ${target} waited for the body`)); }, 5000);
+          req.on('error', (error) => { clearTimeout(timer); reject(error); });
+          req.write('{"title":"unfinished');
+        });
+        assert.equal(status, 401);
+      });
+    };
+    await unfinished('POST', '/product', { 'Content-Type': 'application/json' });
+    await unfinished('PATCH', `/product/${kept._id}`, { 'Content-Type': 'application/json' });
+    await unfinished('POST', '/upload', { 'Content-Type': 'multipart/form-data; boundary=a10' });
+    await unfinished('DELETE', '/product/%FF', {});
     // A caller with access gets the data, file and identifier checks.
     expectFailure(await answer('POST', '/product', ...json({ title: 'x' }, bearer)), 400, 'Некорректный запрос');
     expectFailure(await answer('POST', '/product', { ...bearer, 'Content-Type': 'application/json' }, '{'), 400, 'Некорректный JSON');
