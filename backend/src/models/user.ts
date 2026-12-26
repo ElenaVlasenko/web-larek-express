@@ -1,6 +1,6 @@
 import { Schema, model } from 'mongoose';
 import isEmail from 'validator/lib/isEmail';
-import { hashPassword } from '../adapters/passwords';
+import { fitsPasswordLimit, hashPassword } from '../adapters/passwords';
 
 const strictString = (value: unknown) => {
   if (typeof value !== 'string') throw new Error('Ожидается строка');
@@ -32,6 +32,10 @@ const userSchema = new Schema({
     required: [true, 'Укажите пароль'],
     minlength: [6, 'Пароль должен содержать не менее 6 символов'],
     cast: [strictString, 'Пароль должен быть строкой'],
+    validate: {
+      validator: fitsPasswordLimit,
+      message: 'Пароль должен занимать не более 72 байт в UTF-8',
+    },
     select: false,
   },
   tokens: {
