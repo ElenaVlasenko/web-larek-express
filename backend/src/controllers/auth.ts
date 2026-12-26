@@ -1,22 +1,27 @@
-import type { RequestHandler, Response } from 'express';
+import type { CookieOptions, RequestHandler, Response } from 'express';
 import NotFoundError from '../errors/not-found';
 import UnauthorizedError from '../errors/unauthorized';
 import {
-  AuthDependencies, Credentials, Registration, Session, FindUser,
+  AuthDependencies, ChangeSession, Credentials, Registration, Session, FindUser,
+  refreshAccessToken as rotate, logout as endSession,
   getCurrentUser as fetchCurrentUser, login as authenticate, register as signUp,
 } from '../use-cases/auth';
 
 const authControllers = (
-  dependencies: AuthDependencies,
+  dependencies: AuthDependencies & { changeSession: ChangeSession },
   refreshLifetime: number,
   findUser: FindUser,
 ) => {
+  const cookie: CookieOptions = {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: false,
+    path: '/',
+  };
+
   const sendSession = (res: Response, { user, accessToken, refreshToken }: Session) => {
     res.cookie('refreshToken', refreshToken, {
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: false,
-      path: '/',
+      ...cookie,
       maxAge: refreshLifetime * 1000,
     });
     res.json({ user, success: true, accessToken });
@@ -54,7 +59,36 @@ const authControllers = (
     return undefined;
   };
 
-  return { register, login, getCurrentUser };
+  const refreshAccessToken: RequestHandler = async (req, res, next) => {
+    try {
+      if (!req.refreshSession) return next(new UnauthorizedError('Необходима авторизация'));
+      const result = await rotate(dependencies, req.refreshSession);
+      if (result.status === 'missing-user') return next(new NotFoundError('Пользователь не найден'));
+      if (result.status === 'revoked') return next(new UnauthorizedError('Сессия завершена'));
+      sendSession(res, result.session);
+    } catch (error: unknown) {
+      return next(error);
+    }
+    return undefined;
+  };
+
+  const logout: RequestHandler = async (req, res, next) => {
+    try {
+      if (!req.refreshSession) return next(new UnauthorizedError('Необходима авторизация'));
+      const result = await endSession(dependencies.changeSession, req.refreshSession);
+      if (result.status === 'missing-user') return next(new NotFoundError('Пользователь не найден'));
+      if (result.status === 'revoked') return next(new UnauthorizedError('Сессия завершена'));
+      res.clearCookie('refreshToken', cookie);
+      res.json({ success: true });
+    } catch (error: unknown) {
+      return next(error);
+    }
+    return undefined;
+  };
+
+  return {
+    register, login, getCurrentUser, refreshAccessToken, logout,
+  };
 };
 
 export default authControllers;

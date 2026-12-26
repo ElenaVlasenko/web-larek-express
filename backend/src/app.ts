@@ -7,7 +7,7 @@ import config from './config';
 import { comparePassword } from './adapters/passwords';
 import tokenAdapter from './adapters/tokens';
 import {
-  createUser, findForLogin, findUser, saveSession,
+  changeSession, createUser, findForLogin, findUser, saveSession,
 } from './adapters/users';
 import authControllers from './controllers/auth';
 import UserModel from './models/user';
@@ -16,7 +16,7 @@ import * as products from './adapters/products';
 import orderController from './controllers/orders';
 import productControllers from './controllers/products';
 import NotFoundError from './errors/not-found';
-import authenticateAccess from './middlewares/auth';
+import authenticateAccess, { authenticateRefresh } from './middlewares/auth';
 import errorHandler from './middlewares/error-handler';
 import { errorLogger, requestLogger } from './middlewares/logger';
 import orderRoutes from './routes/orders';
@@ -26,6 +26,7 @@ const app = express();
 const access = tokenAdapter('access', config.jwtAccessSecret, config.authAccessTokenExpiry);
 const refresh = tokenAdapter('refresh', config.jwtRefreshSecret, config.authRefreshTokenExpiry);
 const auth = authControllers({
+  changeSession,
   createUser,
   findForLogin,
   comparePassword,
@@ -38,7 +39,11 @@ app.use(cors({ origin: config.originAllow, credentials: true }));
 app.use(express.json());
 app.use(cookieParser());
 app.use(express.static(path.join(__dirname, 'public')));
-app.use('/auth', authRoutes(auth, authenticateAccess(access.verify)));
+app.use('/auth', authRoutes(auth, {
+  access: authenticateAccess(access.verify),
+  refresh: authenticateRefresh(refresh.verify, 'refresh'),
+  logout: authenticateRefresh(refresh.verify, 'logout'),
+}));
 app.use('/product', productRoutes(productControllers(products)));
 app.use('/order', orderRoutes(orderController(products.findPrices)));
 app.use((_req, _res, next) => next(new NotFoundError()));

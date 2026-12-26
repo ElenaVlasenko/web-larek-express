@@ -1,4 +1,6 @@
-import type { AuthDependencies, FindUser, PublicUser } from '../use-cases/auth';
+import type {
+  AuthDependencies, ChangeSession, FindUser, PublicUser,
+} from '../use-cases/auth';
 import UserModel from '../models/user';
 
 const toPublicUser = (
@@ -33,4 +35,17 @@ export const saveSession: AuthDependencies['saveSession'] = async (id, token) =>
 export const findUser: FindUser = async (id) => {
   const document = await UserModel.findById(id);
   return document ? toPublicUser(document) : null;
+};
+
+// Match and consume in one write so a concurrent replay cannot win twice.
+export const changeSession: ChangeSession = async ({ id, token }, change) => {
+  const document = await UserModel.findOneAndUpdate(
+    { _id: id, 'tokens.token': token },
+    change.action === 'replace'
+      ? { $set: { 'tokens.$': { token: change.token } } }
+      : { $pull: { tokens: { token } } },
+    { new: true, runValidators: true },
+  );
+  if (document) return { status: 'ok', user: toPublicUser(document) };
+  return await UserModel.exists({ _id: id }) ? { status: 'revoked' } : { status: 'missing-user' };
 };

@@ -82,6 +82,7 @@ userSchema.pre(['updateOne', 'updateMany', 'findOneAndUpdate'], function guardUp
     if (!['$set', '$push', '$addToSet', '$pull'].includes(operator)
       || fields === null || typeof fields !== 'object' || Array.isArray(fields)) return false;
     return Object.entries(fields).every(([key, value]) => {
+      if (operator === '$set' && key === 'tokens.$') return isToken(value);
       if (key !== 'tokens') return false;
       if (operator === '$set') return Array.isArray(value) && value.every(isToken);
       if (operator === '$pull') return value !== null && typeof value === 'object';

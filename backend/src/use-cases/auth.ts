@@ -44,3 +44,24 @@ export const getCurrentUser = async (
   findUser: FindUser,
   id: string,
 ): Promise<PublicUser | null> => findUser(id);
+
+export type ActiveSession = { id: string; token: string };
+type SessionFailure = { status: 'revoked' } | { status: 'missing-user' };
+export type ChangeSession = (
+  session: ActiveSession,
+  change: { action: 'replace'; token: string } | { action: 'remove' },
+) => Promise<{ status: 'ok'; user: PublicUser } | SessionFailure>;
+
+export const refreshAccessToken = async (
+  { issueTokens, changeSession }: Pick<Sessions, 'issueTokens'> & { changeSession: ChangeSession },
+  session: ActiveSession,
+): Promise<{ status: 'ok'; session: Session } | SessionFailure> => {
+  const tokens = issueTokens(session.id);
+  const result = await changeSession(session, { action: 'replace', token: tokens.refreshToken });
+  if (result.status !== 'ok') return result;
+  return { status: 'ok', session: { user: result.user, ...tokens } };
+};
+
+export const logout = (changeSession: ChangeSession, session: ActiveSession) => (
+  changeSession(session, { action: 'remove' })
+);
