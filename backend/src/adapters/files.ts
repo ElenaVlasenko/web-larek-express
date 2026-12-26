@@ -1,10 +1,10 @@
 import { randomUUID } from 'crypto';
 import { lstatSync, realpathSync } from 'fs';
 import {
-  lstat, mkdir, open, readdir, unlink,
+  lstat, mkdir, open, readdir, stat, unlink,
 } from 'fs/promises';
 import path from 'path';
-import type { TempFile } from '../use-cases/cleanup';
+import type { ListTempFiles, RemoveTempFile, TempFile } from '../use-cases/cleanup';
 
 const isMissingError = (error: unknown): boolean => (
   typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT'
@@ -94,41 +94,62 @@ const fileStore = (directory: string, roots: string[] = []): Store => async (byt
   return name;
 };
 
-// Symlinks are never followed or removed: a changedAt value always describes
-// the entry inside the temporary directory itself, so cleanup cannot reach
-// files outside it even when a link points to the public catalog.
-// Birthtime guards a file that was just created but has an externally reset
-// modification time: such a file is still fresh or being written.
-export const listTempFiles = async (directory: string, roots: string[]): Promise<TempFile[]> => {
-  assertPrivateDirectory(directory, roots);
-  const names = await readdir(directory);
-  const entries = await Promise.all(names.map(async (name): Promise<TempFile | null> => {
-    if (isWriteInProgress(directory, name)) return null;
-    try {
-      const stats = await lstat(path.join(directory, name));
-      return stats.isFile()
-        ? { name, changedAt: Math.max(stats.birthtimeMs, stats.mtimeMs) }
-        : null;
-    } catch (error: unknown) {
-      if (!isMissingError(error)) throw error;
-      return null;
-    }
-  }));
-  return entries.filter((entry): entry is TempFile => entry !== null);
+export type TempDirectoryAccess = {
+  list: ListTempFiles;
+  remove: RemoveTempFile;
+  close: () => Promise<void>;
 };
 
-export const removeTempFile = async (
+// The open handle pins the authorized directory inode, and /proc/self/fd
+// resolves to that captured directory no matter how the temporary path is
+// later renamed or replaced by a link, so scanning and unlinking traverse
+// only the authorized directory, including when its parent changes. Both
+// operations rebuild the anchor from the live descriptor, which also keeps
+// the handle itself out of garbage collection. This anchor exists on Linux
+// only: when it is unavailable the whole startup fails instead of running
+// deletions bound to a mutable path. Entries are still read via lstat, so
+// symlinks inside are never followed or removed, and birthtime guards a
+// file created moments ago with a reset mtime.
+export const tempDirectoryAccess = async (
   directory: string,
-  name: string,
   roots: string[],
-): Promise<void> => {
+): Promise<TempDirectoryAccess> => {
   assertPrivateDirectory(directory, roots);
-  if (isWriteInProgress(directory, name)) throw new Error('Временный файл ещё записывается');
+  await mkdir(directory, { recursive: true });
+  assertPrivateDirectory(directory, roots);
+  const handle = await open(directory, 'r');
+  const anchor = () => path.join('/proc/self/fd', String(handle.fd));
   try {
-    await unlink(path.join(directory, name));
-  } catch (error: unknown) {
-    if (!isMissingError(error)) throw error;
+    await stat(anchor());
+  } catch {
+    await handle.close().catch(() => undefined);
+    throw new Error('Очистка временного каталога работает только там, где доступен /proc/self/fd');
   }
+  const list: ListTempFiles = async () => {
+    const names = await readdir(anchor());
+    const entries = await Promise.all(names.map(async (name): Promise<TempFile | null> => {
+      if (isWriteInProgress(directory, name)) return null;
+      try {
+        const stats = await lstat(path.join(anchor(), name));
+        return stats.isFile()
+          ? { name, changedAt: Math.max(stats.birthtimeMs, stats.mtimeMs) }
+          : null;
+      } catch (error: unknown) {
+        if (!isMissingError(error)) throw error;
+        return null;
+      }
+    }));
+    return entries.filter((entry): entry is TempFile => entry !== null);
+  };
+  const remove: RemoveTempFile = async (name) => {
+    if (isWriteInProgress(directory, name)) throw new Error('Временный файл ещё записывается');
+    try {
+      await unlink(path.join(anchor(), name));
+    } catch (error: unknown) {
+      if (!isMissingError(error)) throw error;
+    }
+  };
+  return { list, remove, close: () => handle.close() };
 };
 
 export default fileStore;

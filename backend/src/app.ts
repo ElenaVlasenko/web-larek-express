@@ -3,7 +3,7 @@ import express from 'express';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import mongoose from 'mongoose';
-import fileStore, { assertPrivateDirectory, listTempFiles, removeTempFile } from './adapters/files';
+import fileStore, { assertPrivateDirectory, type TempDirectoryAccess, tempDirectoryAccess } from './adapters/files';
 import cronScheduler from './adapters/scheduler';
 import uploadController from './controllers/upload';
 import uploadRoutes from './routes/upload';
@@ -32,10 +32,11 @@ const temporaryDirectory = path.resolve(config.uploadPathTemp);
 assertPrivateDirectory(temporaryDirectory, staticRoots);
 
 const uploadStore = fileStore(temporaryDirectory, staticRoots);
-const runCleanup = (): Promise<void> => removeStaleUploads({
-  list: () => listTempFiles(temporaryDirectory, staticRoots),
-  remove: (name: string) => removeTempFile(temporaryDirectory, name, staticRoots),
-}, Date.now(), config.uploadCleanupMaxAge).then((report) => {
+const runCleanup = (access: TempDirectoryAccess): Promise<void> => removeStaleUploads(
+  access,
+  Date.now(),
+  config.uploadCleanupMaxAge,
+).then((report) => {
   if (report.failed.length > 0) {
     console.error(`Не удалось удалить временные файлы: ${report.failed.length}`);
   }
@@ -75,14 +76,15 @@ app.use(errorHandler);
 
 mongoose.connect(config.dbAddress)
   .then(() => UserModel.init())
-  .then(() => {
+  .then(() => tempDirectoryAccess(temporaryDirectory, staticRoots))
+  .then((cleanup) => {
     // Scheduling starts only after successful initialization: its timer must
     // not keep the process alive or delete anything when startup fails.
-    cronScheduler(config.uploadCleanupSchedule, runCleanup);
+    cronScheduler(config.uploadCleanupSchedule, () => runCleanup(cleanup));
     app.listen(config.port);
   })
   .catch(async () => {
-    console.error('Failed to initialize MongoDB');
+    console.error('Failed to initialize MongoDB or temporary directory');
     await mongoose.disconnect();
     process.exitCode = 1;
   });

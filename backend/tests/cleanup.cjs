@@ -10,9 +10,7 @@ const { mock } = require('node:test');
 
 require('ts-node/register');
 const { staleUploadNames, removeStaleUploads } = require('../src/use-cases/cleanup');
-const {
-  default: fileStore, listTempFiles, removeTempFile, assertPrivateDirectory,
-} = require('../src/adapters/files');
+const { default: fileStore, tempDirectoryAccess } = require('../src/adapters/files');
 const cronScheduler = require('../src/adapters/scheduler').default;
 
 const backend = path.resolve(__dirname, '..');
@@ -27,6 +25,7 @@ const freePort = () => new Promise((resolve, reject) => {
   server.listen(0, '127.0.0.1', () => { const { port } = server.address(); server.close(() => resolve(port)); });
 });
 const future = () => Date.now() + 25 * 60 * 60 * 1000;
+const exists = file => fs.lstat(file).then(() => true, () => false);
 
 const withDirectory = async (prefix, scenario) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
@@ -47,6 +46,7 @@ const unitChecks = () => withDirectory('a07-unit-', async (root) => {
   assert.deepEqual(await staleUploadNames(list, 2_001_000, 1), ['exact', 'fresh']);
   assert.deepEqual(await staleUploadNames(list, 1_999_000, 1), []);
 
+  const agingPublic = path.join(root, 'aging-public');
   const aging = path.join(root, 'aging');
   await fs.mkdir(aging);
   await fs.writeFile(path.join(aging, 'old.txt'), 'old');
@@ -55,68 +55,89 @@ const unitChecks = () => withDirectory('a07-unit-', async (root) => {
   await fs.symlink(path.join(root, 'outside.txt'), path.join(aging, 'link.txt'));
   await fs.mkdir(path.join(aging, 'nested'));
   await fs.writeFile(path.join(aging, 'nested', 'inner.txt'), 'inner');
-  const listed = await listTempFiles(aging, [path.join(root, 'aging-public')]);
+  const agingAccess = await tempDirectoryAccess(aging, [agingPublic]);
+  const listed = await agingAccess.list();
   assert.deepEqual(listed.map(file => file.name).sort(), ['new.txt', 'old.txt']);
   const changed = new Map(listed.map(file => [file.name, file.changedAt]));
   assert(Math.abs(changed.get('old.txt') - Date.now()) < 500);
   assert(changed.get('new.txt') > Date.now() - 500, 'birthtime must outweigh a reset mtime');
-  assert.deepEqual(await staleUploadNames(() => listTempFiles(aging, [path.join(root, 'aging-public')]), Date.now(), 1), []);
+  assert.deepEqual(await staleUploadNames(agingAccess.list, Date.now(), 1), []);
   const touched = await fs.open(path.join(aging, 'new.txt'), 'a');
   const touching = setInterval(() => { touched.writeFile('x').catch(() => {}); }, 200);
   await touched.writeFile('x');
   await delay(1100);
   clearInterval(touching);
   await touched.close();
-  assert.deepEqual(await staleUploadNames(() => listTempFiles(aging, [path.join(root, 'aging-public')]), Date.now(), 1), ['old.txt']);
+  assert.deepEqual(await staleUploadNames(agingAccess.list, Date.now(), 1), ['old.txt']);
   const horizon = future();
-  assert.deepEqual((await staleUploadNames(() => listTempFiles(aging, [path.join(root, 'aging-public')]), horizon, 3600)).sort(), ['new.txt', 'old.txt']);
+  assert.deepEqual((await staleUploadNames(agingAccess.list, horizon, 3600)).sort(), ['new.txt', 'old.txt']);
+  await agingAccess.close();
 
-  const publicMock = path.join(root, 'public-mock');
-  await fs.mkdir(publicMock);
-  const redirect = path.join(root, 'redirect');
-  await fs.mkdir(redirect);
-  await fs.writeFile(path.join(redirect, 'stale.png'), 'PRIVATE');
-  await fs.writeFile(path.join(publicMock, 'stale.png'), 'PUBLIC');
-  const swapped = await removeStaleUploads({
-    list: () => listTempFiles(redirect, [publicMock]),
-    remove: async (name) => {
-      await fs.rename(redirect, path.join(root, 'redirect-moved'));
-      await fs.symlink(publicMock, redirect);
-      return removeTempFile(redirect, name, [publicMock]);
-    },
-  }, horizon, 3600);
-  assert.deepEqual(swapped.failed, ['stale.png']);
-  assert.deepEqual(swapped.removed, []);
-  assert.equal(await fs.readFile(path.join(publicMock, 'stale.png'), 'utf8'), 'PUBLIC');
-  assert.equal(await fs.readFile(path.join(root, 'redirect-moved', 'stale.png'), 'utf8'), 'PRIVATE');
-  assert.throws(() => assertPrivateDirectory(redirect, [publicMock]), /публичн/);
+  for (const phase of ['before-list', 'after-list', 'at-unlink']) {
+    for (const publicTarget of [true, false]) {
+      const caseRoot = path.join(root, `swap-${phase}-${publicTarget ? 'public' : 'outside'}`);
+      const publicDir = path.join(caseRoot, 'public');
+      const temp = path.join(caseRoot, 'temp');
+      const target = publicTarget ? publicDir : path.join(caseRoot, 'outside');
+      for (const directory of new Set([publicDir, temp, target])) await fs.mkdir(directory, { recursive: true });
+      await fs.writeFile(path.join(temp, 'a.png'), 'TEMP');
+      await fs.writeFile(path.join(target, 'a.png'), 'KEEP');
+      const access = await tempDirectoryAccess(temp, [publicDir]);
+      const swap = async () => {
+        await fs.rename(temp, `${temp}-saved`);
+        await fs.symlink(target, temp);
+      };
+      const realUnlink = fs.unlink;
+      try {
+        try {
+          if (phase === 'before-list') await swap();
+          if (phase === 'at-unlink') {
+            fs.unlink = async (...args) => { await swap(); return realUnlink(...args); };
+          }
+          const result = await removeStaleUploads({
+            list: access.list,
+            remove: async (name) => {
+              if (phase === 'after-list') await swap();
+              return access.remove(name);
+            },
+          }, horizon, 1);
+          assert.deepEqual(result.failed, [], `${phase} against ${target} reported failures`);
+          assert.deepEqual(result.removed, ['a.png'], `${phase} against ${target} lost the authorized deletion`);
+        } finally {
+          fs.unlink = realUnlink;
+        }
+      } finally {
+        await access.close().catch(() => {});
+      }
+      assert.equal(await fs.readFile(path.join(target, 'a.png'), 'utf8'), 'KEEP', `${phase} against ${target} removed a foreign file`);
+      assert(!await exists(path.join(`${temp}-saved`, 'a.png')), `${phase} against ${target} lost the pinned cleanup`);
+      await fs.rm(caseRoot, { recursive: true, force: true });
+    }
+  }
 
-  const alias = path.join(publicMock, 'alias');
-  await fs.mkdir(path.join(alias, 'temp'), { recursive: true });
-  await fs.writeFile(path.join(alias, 'temp', 'f.txt'), 'PUBLIC');
-  const parent = path.join(root, 'parent');
-  await fs.mkdir(path.join(parent, 'temp'), { recursive: true });
-  await fs.writeFile(path.join(parent, 'temp', 'f.txt'), 'PRIVATE');
-  await fs.rename(parent, path.join(root, 'parent-moved'));
-  await fs.symlink(alias, parent);
-  await assert.rejects(
-    removeStaleUploads({
-      list: () => listTempFiles(path.join(parent, 'temp'), [publicMock]),
-      remove: (name) => removeTempFile(path.join(parent, 'temp'), name, [publicMock]),
-    }, horizon, 3600),
-    /публичн/,
-  );
-  assert.equal(await fs.readFile(path.join(alias, 'temp', 'f.txt'), 'utf8'), 'PUBLIC');
+  const refusalDir = path.join(root, 'refusal');
+  const realStat = fs.stat;
+  fs.stat = async (...args) => {
+    if (String(args[0]).startsWith('/proc/self/fd/')) {
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    }
+    return realStat(...args);
+  };
+  try {
+    await assert.rejects(tempDirectoryAccess(refusalDir, [path.join(root, 'refusal-public')]), /proc\/self\/fd/);
+  } finally {
+    fs.stat = realStat;
+  }
 
   const storeDir = path.join(root, 'store');
   await fs.mkdir(storeDir);
   const storeRoots = [path.join(root, 'store-public')];
   await fs.mkdir(storeRoots[0]);
-  const fsPromises = require('node:fs/promises');
-  const realOpen = fsPromises.open;
+  const storeAccess = await tempDirectoryAccess(storeDir, storeRoots);
+  const realOpen = fs.open;
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
-  fsPromises.open = async (...args) => {
+  fs.open = async (...args) => {
     const handle = await realOpen(...args);
     if (args[1] === 'wx' && String(args[0]).startsWith(storeDir)) {
       const realWrite = handle.writeFile.bind(handle);
@@ -133,34 +154,30 @@ const unitChecks = () => withDirectory('a07-unit-', async (root) => {
     const store = fileStore(storeDir, storeRoots);
     const pending = store(Buffer.from('ABCD'), '.png');
     await delay(300);
-    assert.deepEqual(await listTempFiles(storeDir, storeRoots), [], 'unfinished store write must be invisible to cleanup');
-    const survived = await removeStaleUploads({
-      list: () => listTempFiles(storeDir, storeRoots),
-      remove: (name) => removeTempFile(storeDir, name, storeRoots),
-    }, horizon, 3600);
+    assert.deepEqual(await storeAccess.list(), [], 'unfinished store write must be invisible to cleanup');
+    const survived = await removeStaleUploads(storeAccess, horizon, 3600);
     assert.deepEqual(survived.removed, []);
     release();
     const stored = await pending;
     assert.equal(await fs.readFile(path.join(storeDir, stored), 'utf8'), 'ABCD');
-    const reclaimed = await removeStaleUploads({
-      list: () => listTempFiles(storeDir, storeRoots),
-      remove: (name) => removeTempFile(storeDir, name, storeRoots),
-    }, horizon, 3600);
+    const reclaimed = await removeStaleUploads(storeAccess, horizon, 3600);
     assert.deepEqual(reclaimed.removed, [stored]);
   } finally {
-    fsPromises.open = realOpen;
+    fs.open = realOpen;
     release();
+    await storeAccess.close().catch(() => {});
   }
 
   const moving = path.join(root, 'moving');
   await fs.mkdir(moving);
   await fs.writeFile(path.join(moving, 'a'), 'A');
   await fs.writeFile(path.join(moving, 'b'), 'B');
+  const movingAccess = await tempDirectoryAccess(moving, []);
   const moved = await removeStaleUploads({
-    list: () => listTempFiles(moving, []),
+    list: movingAccess.list,
     remove: async (name) => {
       if (name === 'a') await fs.rename(path.join(moving, 'a'), path.join(moving, 'a-moved'));
-      return removeTempFile(moving, name, []);
+      return movingAccess.remove(name);
     },
   }, horizon, 3600);
   assert.deepEqual(moved.failed, []);
@@ -183,9 +200,10 @@ const unitChecks = () => withDirectory('a07-unit-', async (root) => {
     /list-boom/,
   );
 
-  await removeTempFile(moving, 'a-moved', []);
-  await removeTempFile(moving, 'a-moved', []);
+  await movingAccess.remove('a-moved');
+  await movingAccess.remove('a-moved');
   assert.deepEqual(await fs.readdir(moving), []);
+  await movingAccess.close();
 
   let ticks = 0;
   const healthy = cronScheduler('* * * * * *', async () => { ticks += 1; });
@@ -199,11 +217,11 @@ const unitChecks = () => withDirectory('a07-unit-', async (root) => {
   const clockPublic = path.join(root, 'clock-public');
   await fs.mkdir(clockDir);
   await fs.mkdir(clockPublic);
+  const clockAccess = await tempDirectoryAccess(clockDir, [clockPublic]);
   const base = Math.floor(Date.now() / 2000) * 2000 + 1200;
   await delay(Math.max(base - Date.now(), 0) + 10);
   await fs.writeFile(path.join(clockDir, 'target.png'), 'CLOCK');
   const clockStart = base - 1200;
-  const exists = name => fs.lstat(path.join(clockDir, name)).then(() => true, () => false);
   const settle = async (iterations = 200) => {
     for (let i = 0; i < iterations; i += 1) await new Promise(setImmediate);
   };
@@ -216,22 +234,19 @@ const unitChecks = () => withDirectory('a07-unit-', async (root) => {
     let runs = 0;
     const clocked = cronScheduler('*/2 * * * * *', async () => {
       runs += 1;
-      await removeStaleUploads({
-        list: () => listTempFiles(clockDir, [clockPublic]),
-        remove: (name) => removeTempFile(clockDir, name, [clockPublic]),
-      }, Date.now(), 3);
+      await removeStaleUploads(clockAccess, Date.now(), 3);
     });
     mock.timers.tick(1999); await settle();
     mock.timers.tick(1); await settle();
     assert.equal(runs, 1, 'cron must fire at the mocked 2s boundary');
-    assert(await exists('target.png'), 'clocked run removed a file younger than the age');
+    assert(await exists(path.join(clockDir, 'target.png')), 'clocked run removed a file younger than the age');
     mock.timers.tick(1999); await settle();
     mock.timers.tick(1); await settle();
     assert.equal(runs, 2, 'cron must fire at the mocked 4s boundary');
-    assert(await exists('target.png'), 'clocked run removed a file younger than the age at 4s');
+    assert(await exists(path.join(clockDir, 'target.png')), 'clocked run removed a file younger than the age at 4s');
     mock.timers.tick(2000); await settle();
     assert.equal(runs, 3, 'cron must fire at the mocked 6s boundary');
-    assert(!await exists('target.png'), 'clocked run kept a file older than the age');
+    assert(!await exists(path.join(clockDir, 'target.png')), 'clocked run kept a file older than the age');
     mock.timers.tick(2000); await settle();
     assert.equal(runs, 4, 'cron must keep firing at the mocked boundaries');
     assert.deepEqual(capturedErrors, [], 'repeat runs over a cleaned directory must not fail');
@@ -239,6 +254,7 @@ const unitChecks = () => withDirectory('a07-unit-', async (root) => {
   } finally {
     console.error = originalError;
     mock.timers.reset();
+    await clockAccess.close().catch(() => {});
   }
 });
 
@@ -250,7 +266,7 @@ const appChecks = () => withDirectory('a07-app-', async (root) => {
   let writing = null;
   const children = [];
   const scratch = [];
-  let swapTarget = null;
+  const swapTargets = [];
   try {
     execFileSync('docker', ['run', '-d', '--rm', '--pull=never', '--name', container, '-p', '127.0.0.1::27017', 'mongo:7']);
     started = true;
@@ -301,7 +317,8 @@ const appChecks = () => withDirectory('a07-app-', async (root) => {
 
     const failRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'a07-dbfail-'));
     scratch.push(failRoot);
-    await fs.writeFile(path.join(failRoot, 'pending.png'), 'PENDING');
+    await fs.mkdir(path.join(failRoot, 'files'));
+    await fs.writeFile(path.join(failRoot, 'files', 'pending.png'), 'PENDING');
     const failChild = spawn(process.execPath, [appPath], {
       cwd: failRoot,
       env: {
@@ -316,8 +333,8 @@ const appChecks = () => withDirectory('a07-app-', async (root) => {
     let failStderr = '';
     failChild.stderr.on('data', (chunk) => { failStderr += chunk; });
     assert.equal(await waitExitBounded(failChild, 30000), 1, 'app must exit with code 1 without MongoDB');
-    assert(failStderr.includes('Failed to initialize MongoDB'), 'app must report the MongoDB failure');
-    assert.equal(await fs.readFile(path.join(failRoot, 'pending.png'), 'utf8'), 'PENDING');
+    assert(failStderr.includes('Failed to initialize MongoDB'), 'app must report the initialization failure');
+    assert.equal(await fs.readFile(path.join(failRoot, 'files', 'pending.png'), 'utf8'), 'PENDING');
 
     const temporary = path.join(root, 'files');
     const outside = path.join(root, 'outside');
@@ -381,9 +398,9 @@ const appChecks = () => withDirectory('a07-app-', async (root) => {
     await writing.writeFile('x');
     await fs.utimes(path.join(temporary, 'in-progress.png'), new Date(1000), new Date(1000));
 
-    assert(await fs.lstat(keptPath).then(() => true, () => false), 'fresh upload removed within its age window');
-    assert(await fs.lstat(path.join(temporary, 'in-progress.png')).then(() => true, () => false), 'in-progress file lost');
-    assert(await fs.lstat(path.join(temporary, 'link.png')).then(() => true, () => false), 'symlink inside temp must survive');
+    assert(await exists(keptPath), 'fresh upload removed within its age window');
+    assert(await exists(path.join(temporary, 'in-progress.png')), 'in-progress file lost');
+    assert(await exists(path.join(temporary, 'link.png')), 'symlink inside temp must survive');
     assert.equal(await fs.readFile(path.join(outside, 'outside.txt'), 'utf8'), 'outside');
     assert.equal(await fs.readFile(path.join(temporary, 'nested', 'inner.txt'), 'utf8'), 'inner');
     assert.equal((await get('/images/Shell.png')).status, 200);
@@ -398,7 +415,7 @@ const appChecks = () => withDirectory('a07-app-', async (root) => {
       await delay(200);
     }
     assert(repeated, 'run after cleanup did not remove the next stale upload');
-    assert(await fs.lstat(path.join(temporary, 'in-progress.png')).then(() => true, () => false), 'actively written file must not be removed');
+    assert(await exists(path.join(temporary, 'in-progress.png')), 'actively written file must not be removed');
     clearInterval(writer);
     writer = null;
     await writing.close();
@@ -410,14 +427,25 @@ const appChecks = () => withDirectory('a07-app-', async (root) => {
     assert(reclaimed, 'abandoned file was not removed by a later run');
 
     await fs.writeFile(path.join(temporary, 'swap-stale.png'), 'TEMP-SIDE');
-    swapTarget = path.join(backend, 'dist/public', `a07-swap-${crypto.randomBytes(4).toString('hex')}`);
-    await fs.mkdir(swapTarget);
-    await fs.writeFile(path.join(swapTarget, 'swap-stale.png'), 'PUBLIC-SIDE');
+    const publicSwap = path.join(backend, 'dist/public', `a07-swap-${crypto.randomBytes(4).toString('hex')}`);
+    swapTargets.push(publicSwap);
+    await fs.mkdir(publicSwap);
+    await fs.writeFile(path.join(publicSwap, 'swap-stale.png'), 'PUBLIC-SIDE');
     await fs.rename(temporary, path.join(root, 'files-moved'));
-    await fs.symlink(swapTarget, temporary);
+    await fs.symlink(publicSwap, temporary);
     await delay(5000);
-    assert.equal(await fs.readFile(path.join(swapTarget, 'swap-stale.png'), 'utf8'), 'PUBLIC-SIDE', 'cleanup followed a directory redirect into public');
-    assert.equal(await fs.readFile(path.join(root, 'files-moved', 'swap-stale.png'), 'utf8'), 'TEMP-SIDE');
+    assert.equal(await fs.readFile(path.join(publicSwap, 'swap-stale.png'), 'utf8'), 'PUBLIC-SIDE', 'cleanup followed the redirect into public');
+    assert(!await exists(path.join(root, 'files-moved', 'swap-stale.png')), 'cleanup stopped removing from the authorized directory');
+
+    await fs.unlink(temporary);
+    const outsideSwap = path.join(root, 'non-public-target');
+    await fs.mkdir(outsideSwap);
+    await fs.writeFile(path.join(outsideSwap, 'outside-stale.png'), 'KEEP-OUTSIDE');
+    await fs.writeFile(path.join(root, 'files-moved', 'outside-stale.png'), 'ORIGINAL-SIDE');
+    await fs.symlink(outsideSwap, temporary);
+    await delay(5000);
+    assert.equal(await fs.readFile(path.join(outsideSwap, 'outside-stale.png'), 'utf8'), 'KEEP-OUTSIDE', 'cleanup followed the non-public redirect');
+    assert(!await exists(path.join(root, 'files-moved', 'outside-stale.png')), 'pinned cleanup lost the renamed original');
     assert.equal((await get('/images/Shell.png')).status, 200);
     assert.equal((await get('/product')).status, 200);
 
@@ -490,7 +518,7 @@ const appChecks = () => withDirectory('a07-app-', async (root) => {
     const slowEntries = await fs.readdir(slowTemp);
     assert.equal(slowEntries.length, 1, 'slow upload must have created exactly one file');
     const slowPath = path.join(slowTemp, slowEntries[0]);
-    assert(await fs.lstat(slowPath).then(() => true, () => false), 'unfinished upload was removed mid-write');
+    assert(await exists(slowPath), 'unfinished upload was removed mid-write');
     const slowResponse = await slowUpload;
     assert.equal(slowResponse.status, 200);
     const slowImage = await slowResponse.json();
@@ -499,7 +527,7 @@ const appChecks = () => withDirectory('a07-app-', async (root) => {
     assert.equal(path.join(slowTemp, path.basename(slowImage.fileName)), slowPath, 'returned name does not match the stored file');
     let slowReclaimed = false;
     for (let i = 0; i < 60; i += 1) {
-      if (await fs.lstat(slowPath).then(() => false, error => error.code === 'ENOENT')) { slowReclaimed = true; break; }
+      if (!await exists(slowPath)) { slowReclaimed = true; break; }
       await delay(200);
     }
     assert(slowReclaimed, 'completed upload was not removed after aging');
@@ -510,7 +538,7 @@ const appChecks = () => withDirectory('a07-app-', async (root) => {
     if (writing) await writing.close().catch(() => {});
     for (const child of children) if (child.exitCode === null) { child.kill(); await waitExit(child); }
     if (started) execFileSync('docker', ['rm', '-f', container], { stdio: 'ignore' });
-    if (swapTarget) await fs.rm(swapTarget, { recursive: true, force: true });
+    for (const directory of swapTargets) await fs.rm(directory, { recursive: true, force: true });
     for (const directory of scratch) await fs.rm(directory, { recursive: true, force: true });
     await fs.rm(root, { recursive: true, force: true });
   }
