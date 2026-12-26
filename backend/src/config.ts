@@ -30,7 +30,20 @@ const lifetimeSeconds = (value: string): number => {
   return seconds;
 };
 
+const uploadSize = (value: string): number => {
+  const match = /^(\d+)(B|KB|MB)$/.exec(value);
+  const units: Record<string, number> = { B: 1, KB: 1024, MB: 1024 * 1024 };
+  const bytes = match && Number(match[1]) * units[match[2]];
+  if (!bytes || !Number.isSafeInteger(bytes + 1) || bytes > 100 * 1024 * 1024) {
+    throw new Error('Укажите положительный лимит файла до 100MB в B, KB или MB');
+  }
+  return bytes;
+};
+
 const config = {
+  uploadPathTemp: process.env.UPLOAD_PATH_TEMP ?? 'temp',
+  uploadPath: process.env.UPLOAD_PATH ?? 'images',
+  uploadSizeLimit: uploadSize(process.env.UPLOAD_SIZE_LIMIT ?? '5MB'),
   port: Number(process.env.PORT ?? 3000),
   dbAddress: process.env.DB_ADDRESS ?? 'mongodb://127.0.0.1:27017/weblarek',
   originAllow: process.env.ORIGIN_ALLOW ?? 'http://localhost:5173',

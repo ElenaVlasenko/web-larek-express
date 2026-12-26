@@ -3,6 +3,9 @@ import express from 'express';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import mongoose from 'mongoose';
+import fileStore from './adapters/files';
+import uploadController from './controllers/upload';
+import uploadRoutes from './routes/upload';
 import config from './config';
 import { comparePassword } from './adapters/passwords';
 import tokenAdapter from './adapters/tokens';
@@ -44,6 +47,11 @@ app.use('/auth', authRoutes(auth, {
   refresh: authenticateRefresh(refresh.verify, 'refresh'),
   logout: authenticateRefresh(refresh.verify, 'logout'),
 }));
+app.use('/upload', uploadRoutes(
+  authenticateAccess(access.verify),
+  uploadController(fileStore(path.resolve(config.uploadPathTemp)), config.uploadSizeLimit),
+  config.uploadSizeLimit,
+));
 app.use('/product', productRoutes(productControllers(products)));
 app.use('/order', orderRoutes(orderController(products.findPrices)));
 app.use((_req, _res, next) => next(new NotFoundError()));

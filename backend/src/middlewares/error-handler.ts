@@ -1,4 +1,5 @@
 import type { ErrorRequestHandler } from 'express';
+import multer from 'multer';
 import { isCelebrateError } from 'celebrate';
 import { Error as MongooseError, mongo } from 'mongoose';
 import UnauthorizedError from '../errors/unauthorized';
@@ -12,6 +13,10 @@ export const toHttpError = (error: unknown) => {
     || error instanceof UnauthorizedError
     || error instanceof ConflictError || error instanceof InternalServerError) {
     return error;
+  }
+
+  if (error instanceof multer.MulterError) {
+    return new BadRequestError('Некорректный файл', { cause: error });
   }
 
   if (isCelebrateError(error)) {
