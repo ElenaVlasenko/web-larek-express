@@ -1,14 +1,18 @@
-import { Router } from 'express';
+import { Router, RequestHandler } from 'express';
 import type productControllers from '../controllers/products';
-import { validateProduct, validateProductUpdate } from '../middlewares/validation';
+import {
+  validateProduct, validateProductDelete, validateProductUpdate,
+} from '../middlewares/validation';
 
 type ProductControllers = ReturnType<typeof productControllers>;
 
-const productRoutes = (controllers: ProductControllers) => {
+const productRoutes = (controllers: ProductControllers, auth: RequestHandler) => {
   const router = Router();
   router.get('/', controllers.list);
   router.post('/', validateProduct, controllers.create);
   router.patch('/:productId', validateProductUpdate, controllers.update);
+  // Access is checked before the identifier, so an unknown caller cannot probe products.
+  router.delete('/:productId', auth, validateProductDelete, controllers.remove);
   return router;
 };
 

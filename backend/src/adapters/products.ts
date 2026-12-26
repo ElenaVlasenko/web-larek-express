@@ -1,6 +1,8 @@
 import ProductModel from '../models/product';
 import type { FindPrices } from '../use-cases/orders';
-import { Product, ProductInput, UpdateProduct } from '../use-cases/products';
+import {
+  DeleteProduct, IsImageShared, Product, ProductInput, UpdateProduct,
+} from '../use-cases/products';
 
 const toProduct = (document: InstanceType<typeof ProductModel>): Product => ({
   _id: document._id.toString(),
@@ -37,3 +39,12 @@ export const update: UpdateProduct = async (id, changes) => {
   );
   return document && toProduct(document);
 };
+
+export const remove: DeleteProduct = async (id) => {
+  const document = await ProductModel.findByIdAndDelete(id);
+  return document && toProduct(document);
+};
+
+export const isImageShared: IsImageShared = async (fileName) => (
+  await ProductModel.exists({ 'image.fileName': fileName }) !== null
+);

@@ -4,7 +4,7 @@ import {
   type FileHandle, link, lstat, open, mkdir, mkdtemp, rename, rmdir, unlink,
 } from 'fs/promises';
 import path from 'path';
-import type { MoveImage } from '../use-cases/products';
+import type { MoveImage, RemoveImage } from '../use-cases/products';
 
 const uploadName = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.(?:png|jpe?g|gif|svg)$/;
 const anchor = (handle: FileHandle) => `/proc/self/fd/${handle.fd}`;
@@ -196,7 +196,26 @@ const productImages = async (
       if (!pending) release();
     }
   };
-  return { move, read, close: () => directory.close() };
+  // Only a regular uploaded file is removed, and only through the pinned
+  // directory. The entry is claimed into a private slot and compared with the
+  // identity seen first, so anything that arrived under the same name meanwhile
+  // is put back untouched.
+  const remove: RemoveImage = async (url) => {
+    const name = nameOf(url);
+    if (!name) return;
+    const target = path.join(anchor(directory), name);
+    try {
+      const stats = await lstat(target);
+      if (!stats.isFile()) return;
+      await removeOwned(directory, target, stats);
+    } catch (error: unknown) {
+      // A file that disappeared on its way already meets the goal.
+      if (!hasCode(error, 'ENOENT')) throw error;
+    }
+  };
+  return {
+    move, read, remove, close: () => directory.close(),
+  };
 };
 
 export default productImages;

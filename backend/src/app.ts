@@ -15,7 +15,7 @@ import {
 } from './adapters/users';
 import authControllers from './controllers/auth';
 import UserModel from './models/user';
-import ProductModel from './models/product';
+import ProductModel, { bindImageCleanup } from './models/product';
 import authRoutes from './routes/auth';
 import * as products from './adapters/products';
 import orderController from './controllers/orders';
@@ -27,6 +27,7 @@ import { errorLogger, requestLogger } from './middlewares/logger';
 import orderRoutes from './routes/orders';
 import productRoutes from './routes/products';
 import { removeStaleUploads } from './use-cases/cleanup';
+import { discardProductImage } from './use-cases/products';
 
 const staticRoots = ['src', 'dist'].map((directory) => path.resolve(__dirname, '..', directory, 'public'));
 staticRoots.push(path.resolve('public'));
@@ -85,7 +86,15 @@ mongoose.connect(config.dbAddress)
       refresh: authenticateRefresh(refresh.verify, 'refresh'),
       logout: authenticateRefresh(refresh.verify, 'logout'),
     }));
-    app.use('/product', productRoutes(productControllers({ ...products, move: images.move })));
+    bindImageCleanup((image) => discardProductImage(
+      products.isImageShared,
+      images.remove,
+      image,
+    ));
+    app.use('/product', productRoutes(
+      productControllers({ ...products, move: images.move }),
+      authenticateAccess(access.verify),
+    ));
     app.use('/order', orderRoutes(orderController(products.findPrices)));
     app.use((_req, _res, next) => next(new NotFoundError()));
     app.use(errorLogger);

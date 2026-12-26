@@ -29,6 +29,10 @@ export const validateProductUpdate = celebrate({
   [Segments.BODY]: product,
 }, options);
 
+export const validateProductDelete = celebrate({
+  [Segments.PARAMS]: Joi.object({ productId: productId.required() }),
+}, options);
+
 export const validateOrder = celebrate({
   [Segments.HEADERS]: headers,
   [Segments.BODY]: Joi.object({

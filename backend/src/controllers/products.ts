@@ -2,14 +2,15 @@ import { RequestHandler, Response, NextFunction } from 'express';
 import BadRequestError from '../errors/bad-request';
 import NotFoundError from '../errors/not-found';
 import {
-  createProduct, listProducts, updateProduct,
-  ListProducts, CreateProduct, ProductInput, MoveImage, UpdateProduct,
+  createProduct, deleteProduct, listProducts, updateProduct,
+  ListProducts, CreateProduct, DeleteProduct, ProductInput, MoveImage, UpdateProduct,
 } from '../use-cases/products';
 
 type ProductAccess = {
   list: ListProducts;
   create: CreateProduct;
   update: UpdateProduct;
+  remove: DeleteProduct;
   move: MoveImage;
 };
 
@@ -61,7 +62,19 @@ const productControllers = (access: ProductAccess) => {
     }
   };
 
-  return { list, create, update };
+  const remove: RequestHandler<{ productId: string }> = async (req, res, next) => {
+    try {
+      const product = await deleteProduct(access.remove, req.params.productId);
+      if (!product) return next(new NotFoundError('Товар не найден'));
+      return res.json(product);
+    } catch (error: unknown) {
+      return next(error);
+    }
+  };
+
+  return {
+    list, create, update, remove,
+  };
 };
 
 export default productControllers;

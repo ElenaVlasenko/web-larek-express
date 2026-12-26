@@ -61,3 +61,28 @@ export const updateProduct = (
   id: string,
   changes: Partial<ProductInput>,
 ) => saveProduct(move, changes.image, () => update(id, changes));
+
+/** Resolves to null when nothing was deleted. */
+export type DeleteProduct = (id: string) => Promise<Product | null>;
+
+/** Whether a stored product other than the deleted one still shows the file. */
+export type IsImageShared = (fileName: string) => Promise<boolean>;
+
+/**
+ * Resolves once the image is no longer served under its name, including when it
+ * is not an uploaded file of this catalog or is already gone. Rejects when the
+ * file may still be served.
+ */
+export type RemoveImage = (fileName: string) => Promise<void>;
+
+// The product is already deleted when this runs, so a rejection must not turn
+// into an error response: the document cannot be restored.
+export const discardProductImage = async (
+  isShared: IsImageShared,
+  remove: RemoveImage,
+  image: ProductInput['image'],
+): Promise<void> => {
+  if (!await isShared(image.fileName)) await remove(image.fileName);
+};
+
+export const deleteProduct = (remove: DeleteProduct, id: string) => remove(id);
