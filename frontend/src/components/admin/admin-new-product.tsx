@@ -45,7 +45,7 @@ export default function AdminNewProduct() {
 			...values,
 			category: selectedCategory?.title as  keyof typeof CATEGORY_CLASSES,
 			image: selectedFile,
-			price: values.price ? values.price : null,
+			price: values.price === '' || values.price === null ? null : Number(values.price),
 		};
 		await createProduct(dataProduct).unwrap().then(() => navigateAdminList()).catch((error) => toast.error(error.message));
 	};
