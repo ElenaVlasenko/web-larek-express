@@ -9,6 +9,14 @@ const { setTimeout: delay } = require('node:timers/promises');
 const backend = path.resolve(__dirname, '..');
 const appPath = path.join(backend, 'dist/app.js');
 const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+// Removes only the container of this run with its anonymous volumes, then proves that both are gone.
+const removeDatabase = (container) => {
+  const mounts = JSON.parse(docker('inspect', '--format', '{{json .Mounts}}', container));
+  const volumes = mounts.filter(mount => mount.Type === 'volume' && /^[0-9a-f]{64}$/.test(mount.Name)).map(mount => mount.Name);
+  docker('rm', '-f', '-v', container);
+  const left = docker('volume', 'ls', '-q').split('\n').filter(name => volumes.includes(name));
+  assert.deepEqual(left, [], 'anonymous volumes of the test database are removed with it');
+};
 const waitExit = child => new Promise(resolve => child.once('exit', resolve));
 const freePort = () => new Promise((resolve, reject) => {
   const server = net.createServer(); server.on('error', reject);
@@ -249,6 +257,6 @@ const freePort = () => new Promise((resolve, reject) => {
     console.log('compiled app, isolated MongoDB, paths, public routes and logs passed');
   } finally {
     if (app && app.exitCode === null) { app.kill(); await waitExit(app); }
-    if (started) docker('rm', '-f', container); await fs.rm(root, { recursive: true, force: true });
+    if (started) removeDatabase(container); await fs.rm(root, { recursive: true, force: true });
   }
 })().catch(error => { console.error(error.stack); process.exitCode = 1; });

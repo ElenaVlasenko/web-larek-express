@@ -35,6 +35,14 @@ const listen = (app) => new Promise((resolve) => {
   const server = app.listen(0, '127.0.0.1', () => resolve(server));
 });
 const close = (server) => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); });
+// Removes only the container of this run with its anonymous volumes, then proves that both are gone.
+const removeDatabase = (container) => {
+  const mounts = JSON.parse(execFileSync('docker', ['inspect', '--format', '{{json .Mounts}}', container], { encoding: 'utf8' }));
+  const volumes = mounts.filter((mount) => mount.Type === 'volume' && /^[0-9a-f]{64}$/.test(mount.Name)).map((mount) => mount.Name);
+  execFileSync('docker', ['rm', '-f', '-v', container], { stdio: 'ignore' });
+  const left = execFileSync('docker', ['volume', 'ls', '-q'], { encoding: 'utf8' }).split('\n').filter((name) => volumes.includes(name));
+  assert.deepEqual(left, [], 'anonymous volumes of the test database are removed with it');
+};
 // Sends the target as given, so Express sees the path a raw client would send.
 const sender = (port) => (method, target, headers = {}, body = '') => new Promise((resolve, reject) => {
   const data = Buffer.isBuffer(body) ? body : Buffer.from(body);
@@ -624,7 +632,7 @@ test('the compiled app admits five routes by access before data and files, with 
     if (app && app.exitCode === null) { app.kill(); await waitExit(app); }
     await mongoose.disconnect().catch(() => {});
     if (db) await db.close().catch(() => {});
-    if (started) execFileSync('docker', ['rm', '-f', container], { stdio: 'ignore' });
+    if (started) removeDatabase(container);
     await fs.rm(root, { recursive: true, force: true });
   }
 });

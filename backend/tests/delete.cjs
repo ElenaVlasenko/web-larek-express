@@ -26,6 +26,14 @@ const digest = async (directory) => Object.fromEntries(await Promise.all(
   (await fs.readdir(directory)).sort().map(async (entry) => [entry, createHash('sha256')
     .update(await fs.readFile(path.join(directory, entry))).digest('hex')])));
 const exists = (file) => fs.lstat(file).then(() => true, () => false);
+// Removes only the container of this run with its anonymous volumes, then proves that both are gone.
+const removeDatabase = (container) => {
+  const mounts = JSON.parse(execFileSync('docker', ['inspect', '--format', '{{json .Mounts}}', container], { encoding: 'utf8' }));
+  const volumes = mounts.filter((mount) => mount.Type === 'volume' && /^[0-9a-f]{64}$/.test(mount.Name)).map((mount) => mount.Name);
+  execFileSync('docker', ['rm', '-f', '-v', container], { stdio: 'ignore' });
+  const left = execFileSync('docker', ['volume', 'ls', '-q'], { encoding: 'utf8' }).split('\n').filter((name) => volumes.includes(name));
+  assert.deepEqual(left, [], 'anonymous volumes of the test database are removed with it');
+};
 
 test('delegation spares shared images and surfaces lookup and removal failures', async () => {
   const image = { fileName: '/images/upload.png', originalName: 'a.png' };
@@ -570,7 +578,7 @@ test('the product hook and DELETE route release images with isolated MongoDB', a
     if (app && app.exitCode === null) { app.kill(); await waitExit(app); }
     await mongoose.disconnect().catch(() => {});
     if (db) await db.close().catch(() => {});
-    if (started) execFileSync('docker', ['rm', '-f', container], { stdio: 'ignore' });
+    if (started) removeDatabase(container);
     await fs.rm(root, { recursive: true, force: true });
   }
 });

@@ -24,6 +24,14 @@ const freePort = () => new Promise((resolve, reject) => {
   const server = net.createServer(); server.on('error', reject);
   server.listen(0, '127.0.0.1', () => { const { port } = server.address(); server.close(() => resolve(port)); });
 });
+// Removes only the container of this run with its anonymous volumes, then proves that both are gone.
+const removeDatabase = (container) => {
+  const mounts = JSON.parse(execFileSync('docker', ['inspect', '--format', '{{json .Mounts}}', container], { encoding: 'utf8' }));
+  const volumes = mounts.filter(mount => mount.Type === 'volume' && /^[0-9a-f]{64}$/.test(mount.Name)).map(mount => mount.Name);
+  execFileSync('docker', ['rm', '-f', '-v', container], { stdio: 'ignore' });
+  const left = execFileSync('docker', ['volume', 'ls', '-q'], { encoding: 'utf8' }).split('\n').filter(name => volumes.includes(name));
+  assert.deepEqual(left, [], 'anonymous volumes of the test database are removed with it');
+};
 const future = () => Date.now() + 25 * 60 * 60 * 1000;
 const exists = file => fs.lstat(file).then(() => true, () => false);
 
@@ -613,7 +621,7 @@ const appChecks = () => withDirectory('a07-app-', async (root) => {
     if (writer) clearInterval(writer);
     if (writing) await writing.close().catch(() => {});
     for (const child of children) if (child.exitCode === null) { child.kill(); await waitExit(child); }
-    if (started) execFileSync('docker', ['rm', '-f', container], { stdio: 'ignore' });
+    if (started) removeDatabase(container);
     for (const directory of swapTargets) await fs.rm(directory, { recursive: true, force: true });
     for (const directory of scratch) await fs.rm(directory, { recursive: true, force: true });
     await fs.rm(root, { recursive: true, force: true });
