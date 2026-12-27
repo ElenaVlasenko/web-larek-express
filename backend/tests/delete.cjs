@@ -314,7 +314,7 @@ test('the product hook and DELETE route release images with isolated MongoDB', a
     const registration = await answer('/auth/register', json('POST', {
       email: `${randomBytes(8).toString('hex')}@example.com`, password,
     }));
-    assert.equal(registration.status, 200);
+    assert.equal(registration.status, 201);
     const accessToken = registration.body.accessToken;
     const refreshToken = /refreshToken=([^;]+)/.exec(registration.cookie)[1];
     let deletes = 0;
@@ -335,7 +335,7 @@ test('the product hook and DELETE route release images with isolated MongoDB', a
       const form = new FormData();
       form.append('file', new Blob([bytes], { type: 'image/png' }), 'same.png');
       const result = await answer('/upload', { method: 'POST', headers: { Authorization: `Bearer ${accessToken}` }, body: form });
-      assert.equal(result.status, 200);
+      assert.equal(result.status, 201);
       assert.match(result.body.fileName, /^\/assets\/[0-9a-f-]{36}\.png$/);
       content.set(result.body.fileName, bytes);
       return result.body;

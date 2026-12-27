@@ -63,7 +63,7 @@ const NotFound = require('../src/errors/not-found').default;
     const names = new Set();
     for (const type of ['image/png', 'image/jpg', 'image/jpeg', 'image/gif', 'image/svg+xml', 'image/png']) {
       const result = await send({ type });
-      assert.equal(result.status, 200); assert.deepEqual(Object.keys(result.body).sort(), ['fileName', 'originalName']);
+      assert.equal(result.status, 201); assert.deepEqual(Object.keys(result.body).sort(), ['fileName', 'originalName']);
       assert.equal(result.body.originalName, 'same.png'); assert.match(result.body.fileName, /^\/images\/[0-9a-f-]+\.(png|jpg|jpeg|gif|svg)$/);
       names.add(result.body.fileName); assert.equal(await fs.readFile(path.join(directory, path.basename(result.body.fileName)), 'utf8'), '12345678');
       assert.equal((await fetch(base + result.body.fileName)).status, 404);
@@ -81,7 +81,7 @@ const NotFound = require('../src/errors/not-found').default;
     assert.equal(capturedError.cause.message, 'Multipart: Boundary not found');
     assert.equal((await fs.readdir(directory)).length, 6);
     const failed = await send({ url: '/failure' }); assert.equal(failed.status, 500); assert.deepEqual(Object.keys(failed.body), ['message']);
-    assert.equal((await send()).status, 200);
+    assert.equal((await send()).status, 201);
     assert.equal((await fetch(base + '/images/Shell.png')).status, 200);
     await new Promise(resolve => setTimeout(resolve, 200));
     for (const name of ['request.log', 'error.log']) {

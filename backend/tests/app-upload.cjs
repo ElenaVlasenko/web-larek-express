@@ -77,13 +77,13 @@ const freePort = () => new Promise((resolve, reject) => {
     const json = body => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const password = crypto.randomBytes(16).toString('hex');
     const registration = await get('/auth/register', json({ email: `${crypto.randomBytes(8).toString('hex')}@example.com`, password }));
-    assert.equal(registration.status, 200); const { accessToken } = await registration.json(); assert(accessToken);
+    assert.equal(registration.status, 201); const { accessToken } = await registration.json(); assert(accessToken);
     const upload = async (size, authenticated) => {
       const form = new FormData(); form.append('file', new Blob([Buffer.alloc(size, 65)], { type: 'image/png' }), 'same.png');
       return get('/upload', { method: 'POST', headers: authenticated ? { Authorization: `Bearer ${accessToken}` } : {}, body: form });
     };
     assert.equal((await upload(8, false)).status, 401); assert.equal((await upload(9, true)).status, 400);
-    const response = await upload(8, true); assert.equal(response.status, 200);
+    const response = await upload(8, true); assert.equal(response.status, 201);
     const image = await response.json(); assert.match(image.fileName, /^\/assets\/[0-9a-f-]+\.png$/);
     assert.deepEqual(Object.keys(image).sort(), ['fileName', 'originalName']); assert.equal(image.originalName, 'same.png');
     assert.deepEqual(await fs.readFile(path.join(root, 'files', path.basename(image.fileName))), Buffer.alloc(8, 65));
@@ -92,7 +92,7 @@ const freePort = () => new Promise((resolve, reject) => {
     form.append('file', new Blob(['abc'], { type: 'image/png' }), 'ёлка.png');
     const authHeader = { Authorization: `Bearer ${accessToken}` };
     const post = (body, headers) => get('/upload', { method: 'POST', body, headers });
-    const unicode = await post(form, authHeader); assert.equal(unicode.status, 200);
+    const unicode = await post(form, authHeader); assert.equal(unicode.status, 201);
     const unicodeImage = await unicode.json(); assert.equal(unicodeImage.originalName, 'ёлка.png');
     assert.match(unicodeImage.fileName, /^\/assets\/[0-9a-f-]+\.png$/);
     const productResponse = await get('/product', { ...json({ title: 'Test product', category: 'test', price: 42, image }), headers: { ...authHeader, 'Content-Type': 'application/json' } });
@@ -123,7 +123,7 @@ const freePort = () => new Promise((resolve, reject) => {
     const tempFile = item => path.join(root, 'files', path.basename(item.fileName));
     const uploaded = async () => {
       const result = await upload(5, true);
-      assert.equal(result.status, 200);
+      assert.equal(result.status, 201);
       return result.json();
     };
     const delayedWrite = async (url, body, status) => {

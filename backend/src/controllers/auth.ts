@@ -19,17 +19,21 @@ const authControllers = (
     path: '/',
   };
 
-  const sendSession = (res: Response, { user, accessToken, refreshToken }: Session) => {
+  const sendSession = (
+    res: Response,
+    { user, accessToken, refreshToken }: Session,
+    status = 200,
+  ) => {
     res.cookie('refreshToken', refreshToken, {
       ...cookie,
       maxAge: refreshLifetime * 1000,
     });
-    res.json({ user, success: true, accessToken });
+    res.status(status).json({ user, success: true, accessToken });
   };
 
   const register: RequestHandler<object, unknown, Registration> = async (req, res, next) => {
     try {
-      sendSession(res, await signUp(dependencies, req.body));
+      sendSession(res, await signUp(dependencies, req.body), 201);
     } catch (error: unknown) {
       return next(error);
     }

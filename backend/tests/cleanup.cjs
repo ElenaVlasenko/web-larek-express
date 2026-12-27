@@ -445,7 +445,7 @@ const appChecks = () => withDirectory('a07-app-', async (root) => {
     const registration = await get('/auth/register', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: `${crypto.randomBytes(8).toString('hex')}@example.com`, password }),
     });
-    assert.equal(registration.status, 200);
+    assert.equal(registration.status, 201);
     const { accessToken } = await registration.json();
     const upload = async () => {
       const form = new FormData();
@@ -453,7 +453,7 @@ const appChecks = () => withDirectory('a07-app-', async (root) => {
       return get('/upload', { method: 'POST', headers: { Authorization: `Bearer ${accessToken}` }, body: form });
     };
     const first = await upload();
-    assert.equal(first.status, 200);
+    assert.equal(first.status, 201);
     const firstImage = await first.json();
 
     await delay(2600);
@@ -466,7 +466,7 @@ const appChecks = () => withDirectory('a07-app-', async (root) => {
     assert(removed, 'scheduled run did not remove stale files including the real upload');
 
     const kept = await upload();
-    assert.equal(kept.status, 200);
+    assert.equal(kept.status, 201);
     const keptImage = await kept.json();
     const keptPath = path.join(temporary, path.basename(keptImage.fileName));
     writing = await fs.open(path.join(temporary, 'in-progress.png'), 'wx');
@@ -582,7 +582,7 @@ const appChecks = () => withDirectory('a07-app-', async (root) => {
     const slowRegistration = await slowGet('/auth/register', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: `${crypto.randomBytes(8).toString('hex')}@example.com`, password: crypto.randomBytes(16).toString('hex') }),
     });
-    assert.equal(slowRegistration.status, 200);
+    assert.equal(slowRegistration.status, 201);
     const { accessToken: slowToken } = await slowRegistration.json();
     const slowForm = () => {
       const form = new FormData();
@@ -596,7 +596,7 @@ const appChecks = () => withDirectory('a07-app-', async (root) => {
     const slowPath = path.join(slowTemp, slowEntries[0]);
     assert(await exists(slowPath), 'unfinished upload was removed mid-write');
     const slowResponse = await slowUpload;
-    assert.equal(slowResponse.status, 200);
+    assert.equal(slowResponse.status, 201);
     const slowImage = await slowResponse.json();
     assert.match(slowImage.fileName, /^\/assets\/[0-9a-f-]+\.png$/);
     assert.deepEqual(await fs.readFile(slowPath), Buffer.alloc(8, 65), 'completed upload lost its content');

@@ -319,7 +319,7 @@ test('the compiled app admits five routes by access before data and files, with 
     const password = randomBytes(16).toString('hex');
     const email = `${randomBytes(8).toString('hex')}@example.com`;
     const registration = await answer('POST', '/auth/register', ...json({ email, password, name: 'Админ' }));
-    assert.equal(registration.status, 200);
+    assert.equal(registration.status, 201);
     const accessToken = registration.body.accessToken;
     const cookieOf = (response) => /refreshToken=([^;]+)/.exec(String(response.cookie ?? ''))?.[1];
     // A cookie for a message: its value is replaced, its name and attributes stay.
@@ -359,7 +359,7 @@ test('the compiled app admits five routes by access before data and files, with 
     const upload = async () => {
       const [headers, body] = multipart(png);
       const response = await answer('POST', '/upload', { ...headers, ...bearer }, body);
-      assert.equal(response.status, 200);
+      assert.equal(response.status, 201);
       return response.body;
     };
     const fresh = () => `Товар ${randomBytes(4).toString('hex')}`;
@@ -422,7 +422,7 @@ test('the compiled app admits five routes by access before data and files, with 
     const head = await raw('HEAD', '/auth/user', bearer);
     assert.equal(head.status, 200);
     assert.equal(head.text, '');
-    const slashImage = await bothWays('POST', '/UPLOAD/', multipart(png), ok(200));
+    const slashImage = await bothWays('POST', '/UPLOAD/', multipart(png), ok(201));
     assert.match(slashImage.body.fileName, /^\/assets\/[0-9a-f-]{36}\.png$/);
     const upper = (await bothWays('POST', '/PRODUCT', json({ title: fresh(), category: 'test', image: slashImage.body }), ok(201))).body;
     await bothWays('POST', '/product/', json({ title: fresh(), category: 'test', image: await upload() }), ok(201));
@@ -528,7 +528,7 @@ test('the compiled app admits five routes by access before data and files, with 
     assert.equal(order.body.total, 42);
     expectFailure(await answer('POST', '/order', ...json({ payment: 'card', email: 'test@example.com', phone: '1', address: 'test', total: 41, items: [id] })), 400, 'Неверная сумма заказа');
     const second = await answer('POST', '/auth/register', ...json({ email: `${randomBytes(8).toString('hex')}@example.com`, password }));
-    assert.equal(second.status, 200);
+    assert.equal(second.status, 201);
     assert.deepEqual(second.body.user, { email: second.body.user.email, name: 'Ё-мое' });
     const login = await answer('POST', '/auth/login', ...json({ email, password }));
     assert.equal(login.status, 200);

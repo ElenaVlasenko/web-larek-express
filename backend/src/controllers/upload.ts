@@ -12,7 +12,7 @@ const uploadController = (store: Store, sizeLimit: number, publicPath: string): 
         bytes: req.file.buffer, originalName: req.file.originalname, mimeType: req.file.mimetype,
       }, store, publicPath);
       if (!result.ok) return next(new BadRequestError('Некорректный файл'));
-      return res.json({ fileName: result.fileName, originalName: result.originalName });
+      return res.status(201).json({ fileName: result.fileName, originalName: result.originalName });
     } catch (error: unknown) {
       return next(error);
     }

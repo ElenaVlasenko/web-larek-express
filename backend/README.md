@@ -98,12 +98,12 @@ DB_ADDRESS=mongodb://127.0.0.1:27017/weblarek_test npm run start
 |---|---|---|
 | Публичный | `GET /product` | `200`, `{ items, total }` со всеми товарами и их количеством |
 | Публичный | `POST /order` | `200`, `{ id, total }` с новым UUID и суммой из базы |
-| Публичный | `POST /auth/register` | `200`, пользователь создан, выдана пара токенов |
+| Публичный | `POST /auth/register` | `201`, пользователь создан, выдана пара токенов |
 | Публичный | `POST /auth/login` | `200`, пароль проверен, выдана пара токенов |
 | Refresh cookie | `GET /auth/token` | `200`, текущая сессия обновлена, выдана новая пара |
 | Refresh cookie | `GET /auth/logout` | `200`, текущая сессия удалена, cookie истекла, `{ success: true }` |
 | Access JWT | `GET /auth/user` | `200`, `{ user, success: true }` |
-| Access JWT | `POST /upload` | `200`, `{ fileName, originalName }` |
+| Access JWT | `POST /upload` | `201`, `{ fileName, originalName }` |
 | Access JWT | `POST /product` | `201`, созданный товар с `_id` |
 | Access JWT | `PATCH /product/:productId` | `200`, обновлённый товар с `_id` |
 | Access JWT | `DELETE /product/:productId` | `200`, удалённый товар с `_id` |
@@ -120,7 +120,7 @@ DB_ADDRESS=mongodb://127.0.0.1:27017/weblarek_test npm run start
 
 ## Авторизация: cookie и Bearer
 
-Регистрация принимает `{ email, password, name? }`, вход — `{ email, password }`. Почта уникальна, пароль — от 6 до 72 байт в UTF-8, необязательное имя длиной 2–30 символов по умолчанию равно `Ё-мое`. Оба маршрута отвечают `{ user: { email, name }, success: true, accessToken }` и устанавливают cookie `refreshToken` с атрибутами `Max-Age=604800; Path=/; HttpOnly; SameSite=Lax`.
+Регистрация принимает `{ email, password, name? }`, вход — `{ email, password }`. Почта уникальна, пароль — от 6 до 72 байт в UTF-8, необязательное имя длиной 2–30 символов по умолчанию равно `Ё-мое`. Регистрация отвечает `201`, вход — `200`; оба возвращают `{ user: { email, name }, success: true, accessToken }` и устанавливают cookie `refreshToken` с атрибутами `Max-Age=604800; Path=/; HttpOnly; SameSite=Lax`.
 
 - **Access-токен** живёт `AUTH_ACCESS_TOKEN_EXPIRY` и приходит только в теле ответа. Защищённые маршруты принимают его в заголовке `Authorization: Bearer <токен>`.
 - **Refresh-токен** живёт `AUTH_REFRESH_TOKEN_EXPIRY` и приходит только в httpOnly cookie. Каждая регистрация и каждый вход создают отдельную сессию.
@@ -146,11 +146,11 @@ curl -s -i -b "$JAR/current" "$API/auth/logout"
 rm -r "$JAR"
 ```
 
-Ожидаемый вывод: `register: 200`, `profile: 200`, `refresh: 200`, `previous cookie: 401`, затем заголовки и тело ответа выхода: cookie `refreshToken=; Expires=Thu, 01 Jan 1970 00:00:00 GMT` и `{"success":true}`.
+Ожидаемый вывод: `register: 201`, `profile: 200`, `refresh: 200`, `previous cookie: 401`, затем заголовки и тело ответа выхода: cookie `refreshToken=; Expires=Thu, 01 Jan 1970 00:00:00 GMT` и `{"success":true}`.
 
 ## Загрузка изображения и товар
 
-1. `POST /upload` принимает `multipart/form-data` с одним файлом в поле `file`. Разрешены `image/png`, `image/jpg`, `image/jpeg`, `image/gif` и `image/svg+xml`, размер — до `UPLOAD_SIZE_LIMIT`. Ответ `200` содержит будущий публичный путь и исходное имя, например `{"fileName":"/images/83b2f6f0-1f46-4c3a-9a3c-2d6f1f0c9e11.png","originalName":"5_Dots.png"}`. Файл сохраняется во временном каталоге под именем, которое генерирует сервер: исходное имя в пути не используется. До привязки к товару путь отдаёт `404`, сам временный каталог наружу не отдаётся.
+1. `POST /upload` принимает `multipart/form-data` с одним файлом в поле `file`. Разрешены `image/png`, `image/jpg`, `image/jpeg`, `image/gif` и `image/svg+xml`, размер — до `UPLOAD_SIZE_LIMIT`. Ответ `201` содержит будущий публичный путь и исходное имя, например `{"fileName":"/images/83b2f6f0-1f46-4c3a-9a3c-2d6f1f0c9e11.png","originalName":"5_Dots.png"}`. Файл сохраняется во временном каталоге под именем, которое генерирует сервер: исходное имя в пути не используется. До привязки к товару путь отдаёт `404`, сам временный каталог наружу не отдаётся.
 2. `POST /product` принимает JSON с полями `title` (2–30 символов, уникальное), `category`, `description` (необязательное) и `price` (неотрицательное число или `null`, по умолчанию `null`), а в поле `image` — объект из ответа `POST /upload`. Сервер переносит файл из временного каталога в `public/<UPLOAD_PATH>` и только потом записывает товар. Ответ `201` содержит товар с `_id`, изображение доступно по `image.fileName`. Одна загрузка расходуется на одну попытку: повторно передать тот же `image` или готовый путь к статике, например `/images/5_Dots.png`, нельзя — будет `400`. Если запись не удалась, например название занято, файл нужно загрузить заново.
 3. `PATCH /product/:productId` обновляет только переданные поля. С новым `image` товар начинает показывать новый файл, а прежний остаётся на диске: его может показывать другой товар. Без `image` изображение сохраняется.
 4. `DELETE /product/:productId` удаляет товар и связанный с ним загруженный файл. Файлы остальных товаров и исходные изображения каталога остаются на месте.
@@ -212,7 +212,8 @@ const main = async () => {
     session = await request('POST', '/auth/register', { data: { ...credentials, name: 'Админ' } });
   }
   if (session.status === 409) throw new Error('Пользователь с такой почтой уже зарегистрирован с другим паролем');
-  if (session.status !== 200) throw new Error(`Не удалось войти или зарегистрировать администратора: ${session.status}`);
+  // Вход отвечает 200, регистрация — 201.
+  if (session.status !== 200 && session.status !== 201) throw new Error(`Не удалось войти или зарегистрировать администратора: ${session.status}`);
   const token = session.body.accessToken;
   const present = new Set((await request('GET', '/product')).body.items.map((item) => item.title));
   for (const [file, title, category, description, price] of goods) {
@@ -223,7 +224,7 @@ const main = async () => {
     const form = new FormData();
     form.append('file', new Blob([fs.readFileSync(`src/public/images/${file}`)], { type: 'image/png' }), file);
     const image = await request('POST', '/upload', { token, form });
-    const product = image.status === 200 && await request('POST', '/product', {
+    const product = image.status === 201 && await request('POST', '/product', {
       token, data: { title, category, description, price, image: image.body },
     });
     if (!product || product.status !== 201) {
